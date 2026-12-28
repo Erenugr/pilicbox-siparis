@@ -1,0 +1,22 @@
+# Müşteri veritabanı, ayarlar ve yedekler ASLA depoya gönderilmez
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+pilicbox_ayarlar.json
+yedekler/
+
+# Derlenmiş kurulum paketleri (GitHub Releases varlıklarında tutulur)
+PilicBox_Kurulum*.exe
+PilicBox_Siparis.exe
+dist/
+build/
+installer/
+
+# Geçici güncelleme/yedek ve Python önbellek dosyaları
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.bak
+*.new
+*.tmp
