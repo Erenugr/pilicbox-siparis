@@ -58,7 +58,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 APP_TITLE = "Piliçbox Rezervasyon Portalı"
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.6.1"
 
 DEFAULT_UPDATE_MANIFEST_URL = (
     "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/main/version.json"
@@ -7729,18 +7729,27 @@ class PilicBoxApp:
     def _build_selected_detail_placeholder(self) -> None:
         for child in self.detail_card_frame.winfo_children():
             child.destroy()
+        hdr = tk.Frame(self.detail_card_frame, bg=COLORS["surface_soft"])
+        hdr.pack(fill="x")
         tk.Label(
-            self.detail_card_frame,
+            hdr,
             text="SEÇİLİ SİPARİŞ ÖZETİ",
             bg=COLORS["surface_soft"],
             fg=COLORS["primary"],
             font=("Segoe UI", 8, "bold"),
-        ).pack(anchor="w")
+        ).pack(side="left")
+        tk.Label(
+            hdr,
+            text=f"v{APP_VERSION}",
+            bg=COLORS["surface_soft"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="right")
         tk.Label(
             self.detail_card_frame,
             text=(
                 "Tablodan bir sipariş seçerek tüm detayları, adresi ve ödeme özetini burada görüntüleyebilirsiniz.  "
-                "•  Sağ tık: Hızlı İşlem / Tahsilat  •  Çift tık: Düzenle  •  Ctrl+F: Ara  •  Ctrl+P: Fiş Yazdır  •  Del: Sil"
+                "•  Sağ tık: Hızlı İşlem / Tahsilat  •  Çift tık: Düzenle  •  Ctrl+F: Ara  •  Ctrl+P: Fiş Yazdır  •  Ctrl+R: Gün Sonu  •  Del: Sil"
             ),
             bg=COLORS["surface_soft"],
             fg=COLORS["muted"],

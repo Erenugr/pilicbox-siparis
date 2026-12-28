@@ -1,13 +1,11 @@
 {
-  "version": "2.6.0",
+  "version": "2.6.1",
   "released_at": "28.12.2026",
   "mode": "script",
   "notes": [
-    "Uzaktan tek tık güncelleme: GitHub üzerinden HTTPS + SHA-256 doğrulamalı 2 saniyelik otomatik güncelleme ve sessiz açılış kontrolü.",
-    "Gün Sonu Kasa Kapanış Raporu (Z-Raporu): Tarihe göre satış, parçalı ödeme dağılımı, ürün kırılımı, açık hesaplar ve termal fiş/CSV çıktısı.",
-    "Sağ tık hızlı işlem penceresi: Tek tıkla kalan tahsilat, parçalı ödeme (Nakit/Kart/IBAN ayrı ayrı) ve siparişi bitirme.",
-    "MutfakPOS uyumlu termal yazdırma: Windows Sürücü / GDI Kısa Fiş, TCP/IP 9100, yazıcı tanılama ve kilitlenme koruması."
+    "Uzaktan güncelleme doğrulama sürümü (v2.6.1).",
+    "Seçili sipariş özeti panelinde sürüm göstergesi (v2.6.1) ve Ctrl+R Gün Sonu kısayol ipucu eklendi."
   ],
-  "script_url": "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.6.0/pilicbox_siparis.py",
-  "script_sha256": "eba85de352398445a9bf63b4f6d0e9334685accf2df55b6b14b0e550175b52f8"
+  "script_url": "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.6.1/pilicbox_siparis.py",
+  "script_sha256": "757d054dc118f0cde9aac7592650fd4ceca4410d368f20c64105aa26c3180232"
 }
