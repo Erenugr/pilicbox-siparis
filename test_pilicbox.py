@@ -2217,6 +2217,87 @@ def test_update_dialog_ui_and_silent_badge(tmp_path: Path) -> None:
         root.destroy()
 
 
+def test_update_from_background_thread_sqlite_safe(tmp_path: Path) -> None:
+    import functools
+    import hashlib
+    import http.server
+    import threading
 
+    srv_dir = tmp_path / "server"
+    srv_dir.mkdir()
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    backup_dir = app_dir / pb.BACKUP_DIRNAME
 
+    orig_script = app_dir / "pilicbox_siparis.py"
+    orig_script.write_text("# old\nAPP_VERSION = '2.6.2'\n", encoding="utf-8")
 
+    db = pb.OrderDatabase(app_dir / pb.DB_FILENAME, backup_dir)
+    db.add_order(
+        {
+            "musteri_adi": "Thread Test",
+            "telefon": "0532 111 22 33",
+            "siparis_detayi": "1 x Yılbaşı Menü",
+            "teslim_sekli": "Gel-Al",
+            "adres": "",
+            "teslim_tarihi": "31.12.2026",
+            "teslim_saati": "18.00",
+            "toplam_tutar": 1100.0,
+            "ucret_durumu": "Alındı",
+            "odeme_yontemi": "Nakit",
+            "alinan_miktar": 1100.0,
+            "not_bilgisi": "",
+            "teslim_durumu": "Bekliyor",
+        }
+    )
+
+    new_code = "# new\nAPP_VERSION = '2.6.3'\n".encode("utf-8")
+    new_sha = hashlib.sha256(new_code).hexdigest()
+    (srv_dir / "new.py").write_bytes(new_code)
+
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            pass
+
+    handler = functools.partial(QuietHandler, directory=str(srv_dir))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    errors: list[BaseException] = []
+    results: dict[str, object] = {}
+
+    def _worker() -> None:
+        try:
+            bak_path = db.create_backup(max_backups=pb.MAX_BACKUPS)
+            manifest = {
+                "version": "2.6.3",
+                "script_url": f"http://127.0.0.1:{port}/new.py",
+                "script_sha256": new_sha,
+            }
+            res = pb.UpdateManager.apply_script_update(
+                manifest,
+                app_dir,
+                db=db,
+                allow_local_http=True,
+            )
+            results["bak_path"] = bak_path
+            results["res"] = res
+        except BaseException as exc:  # pragma: no cover - test assertion catches
+            errors.append(exc)
+
+    try:
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert errors == [], f"Unexpected background thread error: {errors}"
+        assert orig_script.read_bytes() == new_code
+        assert isinstance(results.get("bak_path"), Path) and results["bak_path"].exists()
+        assert list(backup_dir.glob("pilicbox_yedek_*.db"))
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_thread.join(timeout=3.0)
+        db.close()

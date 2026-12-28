@@ -58,7 +58,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 APP_TITLE = "Piliçbox Rezervasyon Portalı"
-APP_VERSION = "2.6.1"
+APP_VERSION = "2.6.2"
 
 DEFAULT_UPDATE_MANIFEST_URL = (
     "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/main/version.json"
@@ -1444,6 +1444,7 @@ class OrderDatabase:
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON;")
+        self._owner_thread_id = threading.get_ident()
         self._init_schema()
 
     def close(self) -> None:
@@ -1714,14 +1715,26 @@ class OrderDatabase:
                 )
                 counter += 1
 
+        same_thread = threading.get_ident() == getattr(self, "_owner_thread_id", None)
         try:
             dest_conn = sqlite3.connect(str(dest_path))
             try:
-                self.conn.backup(dest_conn)
+                if same_thread:
+                    self.conn.backup(dest_conn)
+                else:
+                    src_conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+                    try:
+                        src_conn.backup(dest_conn)
+                    finally:
+                        src_conn.close()
             finally:
                 dest_conn.close()
         except Exception:
-            self.conn.commit()
+            if same_thread:
+                try:
+                    self.conn.commit()
+                except Exception:
+                    pass
             shutil.copy2(self.db_path, dest_path)
 
         backups = sorted(
@@ -6729,6 +6742,16 @@ class UpdateDialog(tk.Toplevel):
         if not messagebox.askyesno("Güncellemeyi Onayla", prompt_msg, parent=self):
             return
 
+        try:
+            self.db.create_backup(max_backups=MAX_BACKUPS)
+        except Exception as exc:
+            messagebox.showerror(
+                "Yedekleme Hatası",
+                f"Güncelleme öncesi otomatik veritabanı yedeği alınamadı:\n{exc}",
+                parent=self,
+            )
+            return
+
         self._busy = True
         self.check_btn.configure(state="disabled")
         self.apply_btn.configure(state="disabled")
@@ -6758,13 +6781,13 @@ class UpdateDialog(tk.Toplevel):
                     UpdateManager.apply_script_update(
                         manifest_copy,
                         self.app_dir,
-                        db=self.db,
+                        db=None,
                         progress_cb=_on_progress,
                     )
                 else:
                     path = UpdateManager.download_installer_update(
                         manifest_copy,
-                        db=self.db,
+                        db=None,
                         progress_cb=_on_progress,
                     )
                     state["installer_path"] = path
@@ -9022,6 +9045,7 @@ class PilicBoxApp:
             self.update_header_btn.configure(text=f"↺ v{new_ver}", variant="gold")
 
     def _restart_after_script_update(self) -> None:
+        self.db.close()
         try:
             UpdateManager.launch_updated_app(self.app_dir)
         except Exception as exc:
@@ -9031,10 +9055,12 @@ class PilicBoxApp:
                 "Lütfen uygulamayı kapatıp yeniden açın.",
                 parent=self.root,
             )
+            self._on_close(skip_backup=True)
             return
-        self._on_close()
+        self._on_close(skip_backup=True)
 
     def _launch_installer_and_exit(self, installer_path: Path) -> None:
+        self.db.close()
         try:
             if sys.platform == "win32":
                 flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
@@ -9049,8 +9075,9 @@ class PilicBoxApp:
                 f"Kurulum dosyası indirildi ({installer_path}) ancak otomatik açılamadı: {exc}",
                 parent=self.root,
             )
+            self._on_close(skip_backup=True)
             return
-        self._on_close()
+        self._on_close(skip_backup=True)
 
     def _schedule_urgency_refresh(self) -> None:
         if self._urgency_after_id is not None:
@@ -9106,7 +9133,7 @@ class PilicBoxApp:
         except Exception as exc:
             messagebox.showerror("Yedekleme Hatası", str(exc), parent=self.root)
 
-    def _on_close(self) -> None:
+    def _on_close(self, skip_backup: bool = False) -> None:
         if self._urgency_after_id is not None:
             try:
                 self.root.after_cancel(self._urgency_after_id)
@@ -9124,10 +9151,11 @@ class PilicBoxApp:
                 self.root.unbind_all(seq)
             except Exception:
                 pass
-        try:
-            self.db.create_backup(max_backups=MAX_BACKUPS)
-        except Exception:
-            pass
+        if not skip_backup:
+            try:
+                self.db.create_backup(max_backups=MAX_BACKUPS)
+            except Exception:
+                pass
         self.db.close()
         self.root.destroy()
 
