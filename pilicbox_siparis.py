@@ -58,7 +58,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 APP_TITLE = "Piliçbox Rezervasyon Portalı"
-APP_VERSION = "2.6.2"
+APP_VERSION = "2.6.3"
 
 DEFAULT_UPDATE_MANIFEST_URL = (
     "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/main/version.json"
