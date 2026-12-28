@@ -8,9 +8,9 @@ PiliçBox restoranı için yerel (internetsiz) çalışan Windows masaüstü sip
 - **Parçalı Ödeme & Sağ Tık Hızlı İşlem:** Satıra sağ tıklayarak kalan tahsilat, ödeme yöntemi kırılımı (`Nakit` / `Kart` / `IBAN`) ve siparişi tamamlama.
 - **Gün Sonu Kasa Kapanış Raporu (Z-Raporu):** Seçili güne göre satış, tahsilat, açık hesaplar, ürün kırılımı ve termal fiş / CSV çıktısı.
 - **MutfakPOS Uyumlu Termal Yazdırma:** Perkon ve uyumlu termal yazıcılar için RAW ESC/POS, Windows Sürücü / GDI Kısa Fiş ve TCP/IP 9100 modları ile boş kağıt beslemeden kısa fiş baskısı ve yazıcı tanılama.
-- **Uzaktan Güncelleme:** Program içinden `↺ Güncelle` butonuyla GitHub Releases üzerinden HTTPS + SHA-256 doğrulamalı hızlı güncelleme.
+- **Uzaktan Güncelleme:** Program içinden `↺ Güncelle` butonuyla bu depodaki `version.json` manifesti üzerinden HTTPS + SHA-256 doğrulamalı 2 saniyelik otomatik güncelleme.
 
-## Kurulum
-En güncel Windows kurulum paketini (**`PilicBox_Kurulum_v2.6.exe`**) bu deponun [Releases](https://github.com/Erenugr/pilicbox-siparis/releases) sayfasından indirip çalıştırabilirsiniz.
+## Kurulum ve Güncelleme
+İlk kurulumda `PilicBox_Kurulum_v2.6.exe` paketini çalıştırabilirsiniz. Sonraki sürümler `version.json` ve sürüm etiketleri (`vX.Y.Z`) üzerinden program içindeki **↺ Güncelle** butonuyla otomatik olarak indirilir.
 
 Mevcut kurulumların üzerine kurulduğunda `pilicbox_siparisler.db`, `pilicbox_ayarlar.json` ve `yedekler/` klasörünüz korunur.

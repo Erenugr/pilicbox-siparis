@@ -61,7 +61,7 @@ APP_TITLE = "Piliçbox Rezervasyon Portalı"
 APP_VERSION = "2.6.0"
 
 DEFAULT_UPDATE_MANIFEST_URL = (
-    "https://github.com/Erenugr/pilicbox-siparis/releases/latest/download/version.json"
+    "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/main/version.json"
 )
 UPDATE_MAX_MANIFEST_BYTES = 256 * 1024
 UPDATE_MAX_SCRIPT_BYTES = 10 * 1024 * 1024
@@ -3366,20 +3366,26 @@ class UpdateManager:
         installer_path: Path | None = None,
         released_at: str | None = None,
         mode: str = "script",
+        channel: str = "releases",
     ) -> dict[str, object]:
         clean_ver = str(version).strip().lstrip("vV")
         tag = f"v{clean_ver}"
-        base = f"https://github.com/{repo_slug.strip('/')}/releases/download/{tag}"
+        slug = repo_slug.strip("/")
+        release_base = f"https://github.com/{slug}/releases/download/{tag}"
+        if str(channel or "releases").strip().lower() == "raw":
+            script_url = f"https://raw.githubusercontent.com/{slug}/{tag}/{script_path.name}"
+        else:
+            script_url = f"{release_base}/{script_path.name}"
         payload: dict[str, object] = {
             "version": clean_ver,
             "released_at": released_at or datetime.now().strftime("%d.%m.%Y"),
             "mode": mode,
             "notes": [str(n).strip() for n in notes if str(n).strip()],
-            "script_url": f"{base}/pilicbox_siparis.py",
+            "script_url": script_url,
             "script_sha256": cls.compute_file_sha256(script_path),
         }
         if installer_path is not None and installer_path.exists():
-            payload["installer_url"] = f"{base}/{installer_path.name}"
+            payload["installer_url"] = f"{release_base}/{installer_path.name}"
             payload["installer_sha256"] = cls.compute_file_sha256(installer_path)
         return payload
 

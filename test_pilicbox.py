@@ -1994,7 +1994,7 @@ def test_version_parsing_and_manifest_validation(tmp_path: Path) -> None:
     assert pb.UpdateManager.resolve_manifest_url({}) == pb.DEFAULT_UPDATE_MANIFEST_URL
     assert (
         pb.DEFAULT_UPDATE_MANIFEST_URL
-        == "https://github.com/Erenugr/pilicbox-siparis/releases/latest/download/version.json"
+        == "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/main/version.json"
     )
     assert (
         pb.UpdateManager.validate_url(
@@ -2023,6 +2023,18 @@ def test_version_parsing_and_manifest_validation(tmp_path: Path) -> None:
     )
     assert built["script_sha256"] == pb.UpdateManager.compute_file_sha256(script_file)
     assert built["installer_sha256"] == pb.UpdateManager.compute_file_sha256(inst_file)
+
+    built_raw = pb.UpdateManager.build_release_manifest(
+        version="2.7.0",
+        script_path=script_file,
+        repo_slug="ornek/pilicbox-siparis",
+        notes=["Raw kanal testi"],
+        channel="raw",
+    )
+    assert (
+        built_raw["script_url"]
+        == "https://raw.githubusercontent.com/ornek/pilicbox-siparis/v2.7.0/pilicbox_siparis.py"
+    )
 
     parsed_script = pb.UpdateManager.parse_manifest(built, current_version="2.6.0", is_frozen=False)
     assert parsed_script["has_update"] is True
