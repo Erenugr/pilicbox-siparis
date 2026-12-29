@@ -1,13 +1,13 @@
 {
-  "version": "2.7.0",
+  "version": "2.7.1",
   "released_at": "29.12.2026",
   "mode": "script",
   "notes": [
-    "Yeni: Filigransız, ses efektli ve ~10 sn animasyonlu PiliçBox açılış ekranı (Splash Screen).",
-    "Açılış ekranında tıklayarak veya Esc ile anında geçme desteği.",
-    "↺ Güncelle penceresinden açılış animasyonunu açıp kapatma, sesi kapatma ve ▸ Önizle seçeneği.",
-    "İlk açılışta animasyon paketi (4.6 MB) HTTPS + SHA-256 ile tek sefer indirilir; sonrasında tamamen internetsiz çalışır."
+    "Şeffaf arka planlı açılış logosu: siyah kutu ve altın çerçeve tamamen kaldırıldı.",
+    "Alttaki PiliçBox v2.7.0 ve Geçmek için tıklayın/Esc yazıları kaldırıldı (tıklama ve Esc sessizce çalışır).",
+    "Logo 1.75× büyütüldü ve boş kenarlar sıkıca kırpıldı (675×630).",
+    "Eski v2.7.0 animasyon paketi ilk açılışta SHA-256 kontrolüyle otomatik şeffaf paketle (3.09 MB) yenilenir."
   ],
-  "script_url": "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.7.0/pilicbox_siparis.py",
-  "script_sha256": "9080cd5f2a82ac49fb0daa04021f8011dcf33f0c1c41d36606a4cbc603123187"
+  "script_url": "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.7.1/pilicbox_siparis.py",
+  "script_sha256": "4bc421cd7aa567a257268a87a30ad41a093344b142542816bc431a394d20308e"
 }

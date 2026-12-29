@@ -2306,21 +2306,24 @@ def test_update_from_background_thread_sqlite_safe(tmp_path: Path) -> None:
 def test_splash_screen_pack_playback_skip_and_settings(tmp_path: Path) -> None:
     import functools
     import http.server
+    import json
     import shutil
     import threading
+    import zipfile
 
     real_pack = Path(__file__).resolve().parent / pb.SPLASH_PACK_FILENAME
     assert real_pack.exists(), "pilicbox_splash.pack must exist next to script"
     parsed = pb.validate_splash_pack(real_pack)
     assert parsed is not None
     meta = parsed["meta"]
-    assert meta["width"] == 640
-    assert meta["height"] == 360
+    assert meta["transparent"] is True
+    assert meta["width"] >= 500
+    assert meta["height"] >= 400
     assert parsed["has_audio"] is True
     assert len(parsed["frames"]) >= 100
     assert pb.UpdateManager.compute_file_sha256(real_pack) == pb.SPLASH_PACK_SHA256
 
-    # Local HTTP ensure_splash_pack: valid SHA succeeds, mismatched SHA rejected
+    # Local HTTP ensure_splash_pack: valid SHA succeeds, mismatched SHA rejected, old valid pack auto-upgraded
     srv_dir = tmp_path / "srv"
     srv_dir.mkdir()
     shutil.copy2(real_pack, srv_dir / pb.SPLASH_PACK_FILENAME)
@@ -2352,6 +2355,26 @@ def test_splash_screen_pack_playback_skip_and_settings(tmp_path: Path) -> None:
         assert not (dl_dir / pb.SPLASH_PACK_FILENAME).exists()
         assert not (dl_dir / f"{pb.SPLASH_PACK_FILENAME}.tmp").exists()
 
+        # Eski sürüm (geçerli ZIP ama farklı SHA-256) yerel paketi simüle et
+        old_pack = dl_dir / pb.SPLASH_PACK_FILENAME
+        with zipfile.ZipFile(old_pack, "w") as zf:
+            zf.writestr("meta.json", json.dumps({"width": 320, "height": 180, "fps": 10, "duration": 1.0}))
+            zf.writestr("frames/0000.png", b"\x89PNG\r\n\x1a\n")
+        assert pb.UpdateManager.compute_file_sha256(old_pack) != pb.SPLASH_PACK_SHA256
+
+        # Çevrimdışıyken/başarısızken eski geçerli paket korunmalı
+        assert (
+            pb.ensure_splash_pack(
+                dl_dir,
+                allow_download=True,
+                pack_url=bad_url,
+                pack_sha256="0" * 64,
+                allow_local_http=True,
+            )
+            == old_pack
+        )
+
+        # Doğru SHA-256 ile eski paket otomatik yenisiyle değiştirilmeli
         got = pb.ensure_splash_pack(
             dl_dir,
             allow_download=True,
@@ -2359,8 +2382,8 @@ def test_splash_screen_pack_playback_skip_and_settings(tmp_path: Path) -> None:
             pack_sha256=pb.SPLASH_PACK_SHA256,
             allow_local_http=True,
         )
-        assert got == dl_dir / pb.SPLASH_PACK_FILENAME
-        assert got.exists()
+        assert got == old_pack
+        assert pb.UpdateManager.compute_file_sha256(got) == pb.SPLASH_PACK_SHA256
         # Cached hit without downloading
         assert pb.ensure_splash_pack(dl_dir, allow_download=False) == got
     finally:
@@ -2368,7 +2391,7 @@ def test_splash_screen_pack_playback_skip_and_settings(tmp_path: Path) -> None:
         server.server_close()
         srv_thread.join(timeout=3.0)
 
-    # SplashScreen UI rendering, Escape skip, ZipFile cleanup, and UpdateDialog prefs
+    # SplashScreen UI: yazısız, alt şeritsiz, çerçevesiz, _img_lbl ve temiz kapanış
     root = tk.Tk()
     root.withdraw()
     try:
@@ -2381,6 +2404,9 @@ def test_splash_screen_pack_playback_skip_and_settings(tmp_path: Path) -> None:
             allow_download=False,
         )
         root.update()
+        assert not hasattr(splash, "_footer")
+        assert not hasattr(splash, "_wait_frame")
+        assert hasattr(splash, "_img_lbl")
         assert splash._zf is not None
         assert splash._photo is not None
         assert splash._last_idx >= 0

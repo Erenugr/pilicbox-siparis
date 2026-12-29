@@ -64,7 +64,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 APP_TITLE = "Piliçbox Rezervasyon Portalı"
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.7.1"
 
 DEFAULT_UPDATE_MANIFEST_URL = (
     "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/main/version.json"
@@ -76,9 +76,9 @@ UPDATE_STARTUP_DELAY_MS = 1800
 
 SPLASH_PACK_FILENAME = "pilicbox_splash.pack"
 SPLASH_PACK_URL = (
-    "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.7.0/pilicbox_splash.pack"
+    "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.7.1/pilicbox_splash.pack"
 )
-SPLASH_PACK_SHA256 = "cd7df724ad407affb4c14a309cd2c37f6eeb8ec80011b17c98f23bb2df0e4a7a"
+SPLASH_PACK_SHA256 = "971074fb0f9527e68eb7665dac4899e326c4cb4aa63e41e95a1ce28eb5140545"
 SPLASH_MAX_PACK_BYTES = 12 * 1024 * 1024
 
 DB_FILENAME = "pilicbox_siparisler.db"
@@ -3474,25 +3474,33 @@ def ensure_splash_pack(
     timeout: float = 15.0,
     allow_local_http: bool = False,
 ) -> Path | None:
-    """Açılış animasyonu paketi yerel diskteyse hemen döner; yoksa HTTPS + SHA-256 ile tek sefer indirir."""
+    """Yerel animasyon paketini doğrular; eski/eksikse HTTPS + SHA-256 ile günceller, çevrimdışıysa mevcut geçerli paketi korur."""
     pack_path = app_dir / SPLASH_PACK_FILENAME
-    if validate_splash_pack(pack_path) is not None:
-        return pack_path
-    if not allow_download or not pack_url or not pack_sha256:
-        return None
+    expected = str(pack_sha256 or "").strip().lower()
+    has_valid_local = validate_splash_pack(pack_path) is not None
+    if has_valid_local:
+        if not expected:
+            return pack_path
+        try:
+            if UpdateManager.compute_file_sha256(pack_path) == expected:
+                return pack_path
+        except Exception:
+            pass
+    if not allow_download or not pack_url or not expected:
+        return pack_path if has_valid_local else None
     tmp_path = app_dir / f"{SPLASH_PACK_FILENAME}.tmp"
     try:
         UpdateManager.download_verified_file(
             pack_url,
             tmp_path,
-            pack_sha256,
+            expected,
             max_bytes=SPLASH_MAX_PACK_BYTES,
             timeout=timeout,
             allow_local_http=allow_local_http,
         )
         if validate_splash_pack(tmp_path) is None:
             tmp_path.unlink(missing_ok=True)
-            return None
+            return pack_path if has_valid_local else None
         os.replace(tmp_path, pack_path)
         return pack_path
     except Exception:
@@ -3500,11 +3508,11 @@ def ensure_splash_pack(
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
-        return None
+        return pack_path if has_valid_local else None
 
 
 class SplashScreen(tk.Toplevel):
-    """Çerçevesiz, tıklama/Esc ile geçilebilir, sesli ve duvar saati senkronlu açılış ekranı."""
+    """Şeffaf arka planlı, çerçevesiz, yazısız, sesli ve tıklama/Esc ile geçilebilir açılış logosu."""
 
     def __init__(
         self,
@@ -3517,12 +3525,13 @@ class SplashScreen(tk.Toplevel):
         pack_sha256: str = SPLASH_PACK_SHA256,
     ) -> None:
         super().__init__(parent)
+        self.withdraw()
         self.app_dir = app_dir
         self.play_sound = bool(play_sound)
         self.on_complete = on_complete
         self._allow_download = bool(allow_download)
         self._pack_url = pack_url
-        self._pack_sha256 = pack_sha256
+        self._pack_sha256 = str(pack_sha256 or "").strip().lower()
 
         self._finished = False
         self._after_id: str | None = None
@@ -3535,98 +3544,46 @@ class SplashScreen(tk.Toplevel):
         self._photo: tk.PhotoImage | None = None
         self._sound_started = False
 
-        self.configure(bg="#111111", highlightbackground=COLORS["gold"], highlightthickness=1)
+        is_win = sys.platform == "win32"
+        self._key_bg = "#FF00FF" if is_win else "#111111"
+        self.configure(bg=self._key_bg, highlightthickness=0, bd=0)
         self.overrideredirect(True)
         try:
             self.attributes("-topmost", True)
         except tk.TclError:
             pass
+        if is_win:
+            try:
+                self.attributes("-transparentcolor", self._key_bg)
+            except tk.TclError:
+                pass
 
-        win_w, win_h = 642, 390
-        self.update_idletasks()
-        try:
-            sw = self.winfo_screenwidth()
-            sh = self.winfo_screenheight()
-        except tk.TclError:
-            sw, sh = 1280, 720
-        pos_x = max(0, (sw - win_w) // 2)
-        pos_y = max(0, (sh - win_h) // 2)
-        self.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        self._img_lbl = tk.Label(self, bg=self._key_bg, bd=0, highlightthickness=0)
+        self._img_lbl.pack(fill="both", expand=True)
 
-        self._stage = tk.Frame(self, bg="#111111", width=640, height=360)
-        self._stage.pack(fill="both", expand=True)
-        self._stage.pack_propagate(False)
-
-        self._img_lbl = tk.Label(self._stage, bg="#111111", bd=0, highlightthickness=0)
-        self._img_lbl.place(x=0, y=0, width=640, height=360)
-
-        self._wait_frame = tk.Frame(self._stage, bg="#111111")
-        self._wait_title = tk.Label(
-            self._wait_frame,
-            text="PiliçBox",
-            bg="#111111",
-            fg=COLORS["gold"],
-            font=("Segoe UI", 26, "bold"),
-        )
-        self._wait_title.pack(pady=(0, 8))
-        self._wait_sub = tk.Label(
-            self._wait_frame,
-            text="Açılış animasyonu ilk kez indiriliyor...",
-            bg="#111111",
-            fg="#CFC7BF",
-            font=("Segoe UI", 10),
-        )
-        self._wait_sub.pack()
-
-        self._footer = tk.Frame(self, bg="#111111", height=26)
-        self._footer.pack(fill="x", side="bottom")
-        self._footer.pack_propagate(False)
-
-        self._ver_lbl = tk.Label(
-            self._footer,
-            text=f"PiliçBox v{APP_VERSION}",
-            bg="#111111",
-            fg=COLORS["gold"],
-            font=("Segoe UI", 8, "bold"),
-            padx=10,
-        )
-        self._ver_lbl.pack(side="left")
-
-        self._skip_lbl = tk.Label(
-            self._footer,
-            text="Geçmek için tıklayın veya Esc",
-            bg="#111111",
-            fg="#9A9189",
-            font=("Segoe UI", 8),
-            padx=10,
-        )
-        self._skip_lbl.pack(side="right")
-
-        for w in (
-            self,
-            self._stage,
-            self._img_lbl,
-            self._wait_frame,
-            self._wait_title,
-            self._wait_sub,
-            self._footer,
-            self._ver_lbl,
-            self._skip_lbl,
-        ):
+        for w in (self, self._img_lbl):
             w.bind("<Button-1>", lambda _e: self._finish())
         for seq in ("<Escape>", "<Return>", "<space>"):
             self.bind(seq, lambda _e: self._finish())
         self.protocol("WM_DELETE_WINDOW", self._finish)
-        try:
-            self.focus_force()
-        except tk.TclError:
-            pass
 
         pack_path = self.app_dir / SPLASH_PACK_FILENAME
-        if validate_splash_pack(pack_path) is not None:
+        local_valid = validate_splash_pack(pack_path) is not None
+        local_matches = False
+        if local_valid:
+            if not self._pack_sha256:
+                local_matches = True
+            else:
+                try:
+                    local_matches = (
+                        UpdateManager.compute_file_sha256(pack_path) == self._pack_sha256
+                    )
+                except Exception:
+                    local_matches = False
+
+        if local_valid and (local_matches or not self._allow_download):
             self._start_playback(pack_path)
         elif self._allow_download:
-            self._wait_frame.place(relx=0.5, rely=0.5, anchor="center")
             self._begin_download()
         else:
             self._after_id = self.after(10, self._finish)
@@ -3656,7 +3613,6 @@ class SplashScreen(tk.Toplevel):
                 self._after_id = self.after(80, _poll)
                 return
             self._after_id = None
-            self._wait_frame.place_forget()
             found = state["path"]
             if isinstance(found, Path) and validate_splash_pack(found) is not None:
                 self._start_playback(found)
@@ -3698,14 +3654,32 @@ class SplashScreen(tk.Toplevel):
             return
 
         meta = parsed["meta"]
+        win_w = max(1, int(meta.get("width", 640) or 640))
+        win_h = max(1, int(meta.get("height", 360) or 360))
+        self.update_idletasks()
+        try:
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+        except tk.TclError:
+            sw, sh = 1280, 720
+        pos_x = max(0, (sw - win_w) // 2)
+        pos_y = max(0, (sh - win_h) // 2)
+        self.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+
         self._frames = list(parsed["frames"])
         self._fps = max(1.0, float(meta.get("fps", 16.0) or 16.0))
         default_dur = len(self._frames) / self._fps
         self._duration = max(0.5, float(meta.get("duration", default_dur) or default_dur))
         self._last_idx = -1
         self._t0 = time.perf_counter()
-        self._maybe_start_audio()
         self._render_frame(0)
+        try:
+            self.deiconify()
+            self.lift()
+            self.focus_force()
+        except tk.TclError:
+            pass
+        self._maybe_start_audio()
         self._after_id = self.after(20, self._tick)
 
     def _render_frame(self, idx: int) -> None:
