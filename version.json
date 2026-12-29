@@ -1,11 +1,13 @@
 {
-  "version": "2.6.3",
-  "released_at": "28.12.2026",
+  "version": "2.7.0",
+  "released_at": "29.12.2026",
   "mode": "script",
   "notes": [
-    "Uzaktan güncelleme düzeltmesi doğrulandı (v2.6.2 → v2.6.3).",
-    "Güncelleme öncesi SQLite veritabanı yedeği artık ana iş parçacığında güvenli alınır; yeniden başlatmada veritabanı kilit çakışması giderildi."
+    "Yeni: Filigransız, ses efektli ve ~10 sn animasyonlu PiliçBox açılış ekranı (Splash Screen).",
+    "Açılış ekranında tıklayarak veya Esc ile anında geçme desteği.",
+    "↺ Güncelle penceresinden açılış animasyonunu açıp kapatma, sesi kapatma ve ▸ Önizle seçeneği.",
+    "İlk açılışta animasyon paketi (4.6 MB) HTTPS + SHA-256 ile tek sefer indirilir; sonrasında tamamen internetsiz çalışır."
   ],
-  "script_url": "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.6.3/pilicbox_siparis.py",
-  "script_sha256": "57307fced748e16e52a40f68daef80e60d47f1af14e853a96e811f251137c419"
+  "script_url": "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.7.0/pilicbox_siparis.py",
+  "script_sha256": "9080cd5f2a82ac49fb0daa04021f8011dcf33f0c1c41d36606a4cbc603123187"
 }

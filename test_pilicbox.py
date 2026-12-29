@@ -2301,3 +2301,105 @@ def test_update_from_background_thread_sqlite_safe(tmp_path: Path) -> None:
         server.server_close()
         srv_thread.join(timeout=3.0)
         db.close()
+
+
+def test_splash_screen_pack_playback_skip_and_settings(tmp_path: Path) -> None:
+    import functools
+    import http.server
+    import shutil
+    import threading
+
+    real_pack = Path(__file__).resolve().parent / pb.SPLASH_PACK_FILENAME
+    assert real_pack.exists(), "pilicbox_splash.pack must exist next to script"
+    parsed = pb.validate_splash_pack(real_pack)
+    assert parsed is not None
+    meta = parsed["meta"]
+    assert meta["width"] == 640
+    assert meta["height"] == 360
+    assert parsed["has_audio"] is True
+    assert len(parsed["frames"]) >= 100
+    assert pb.UpdateManager.compute_file_sha256(real_pack) == pb.SPLASH_PACK_SHA256
+
+    # Local HTTP ensure_splash_pack: valid SHA succeeds, mismatched SHA rejected
+    srv_dir = tmp_path / "srv"
+    srv_dir.mkdir()
+    shutil.copy2(real_pack, srv_dir / pb.SPLASH_PACK_FILENAME)
+    dl_dir = tmp_path / "dl"
+    dl_dir.mkdir()
+
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            pass
+
+    handler = functools.partial(QuietHandler, directory=str(srv_dir))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    try:
+        bad_url = f"http://127.0.0.1:{port}/{pb.SPLASH_PACK_FILENAME}"
+        assert (
+            pb.ensure_splash_pack(
+                dl_dir,
+                allow_download=True,
+                pack_url=bad_url,
+                pack_sha256="0" * 64,
+                allow_local_http=True,
+            )
+            is None
+        )
+        assert not (dl_dir / pb.SPLASH_PACK_FILENAME).exists()
+        assert not (dl_dir / f"{pb.SPLASH_PACK_FILENAME}.tmp").exists()
+
+        got = pb.ensure_splash_pack(
+            dl_dir,
+            allow_download=True,
+            pack_url=bad_url,
+            pack_sha256=pb.SPLASH_PACK_SHA256,
+            allow_local_http=True,
+        )
+        assert got == dl_dir / pb.SPLASH_PACK_FILENAME
+        assert got.exists()
+        # Cached hit without downloading
+        assert pb.ensure_splash_pack(dl_dir, allow_download=False) == got
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_thread.join(timeout=3.0)
+
+    # SplashScreen UI rendering, Escape skip, ZipFile cleanup, and UpdateDialog prefs
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        done_calls: list[bool] = []
+        splash = pb.SplashScreen(
+            root,
+            app_dir=dl_dir,
+            play_sound=False,
+            on_complete=lambda: done_calls.append(True),
+            allow_download=False,
+        )
+        root.update()
+        assert splash._zf is not None
+        assert splash._photo is not None
+        assert splash._last_idx >= 0
+        splash._finish()
+        root.update()
+        assert done_calls == [True]
+        assert splash._zf is None
+
+        # UpdateDialog saves acilis_animasyonu and acilis_sesi
+        app = pb.PilicBoxApp(root, app_dir=tmp_path)
+        dlg = app.open_update_dialog(auto_check=False)
+        dlg.splash_enabled_var.set(False)
+        dlg.splash_sound_var.set(False)
+        dlg._save_prefs()
+        reloaded = pb.SettingsManager(tmp_path / pb.SETTINGS_FILENAME)
+        assert reloaded.get("acilis_animasyonu") is False
+        assert reloaded.get("acilis_sesi") is False
+        dlg.destroy()
+        app.db.close()
+    finally:
+        root.destroy()
+

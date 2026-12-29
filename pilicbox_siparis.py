@@ -26,11 +26,17 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
+
+try:
+    import winsound  # type: ignore[import-not-found]
+except ImportError:
+    winsound = None
 
 try:
     import win32print  # type: ignore[import-not-found]
@@ -58,7 +64,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 APP_TITLE = "Piliçbox Rezervasyon Portalı"
-APP_VERSION = "2.6.3"
+APP_VERSION = "2.7.0"
 
 DEFAULT_UPDATE_MANIFEST_URL = (
     "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/main/version.json"
@@ -67,6 +73,13 @@ UPDATE_MAX_MANIFEST_BYTES = 256 * 1024
 UPDATE_MAX_SCRIPT_BYTES = 10 * 1024 * 1024
 UPDATE_MAX_INSTALLER_BYTES = 120 * 1024 * 1024
 UPDATE_STARTUP_DELAY_MS = 1800
+
+SPLASH_PACK_FILENAME = "pilicbox_splash.pack"
+SPLASH_PACK_URL = (
+    "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.7.0/pilicbox_splash.pack"
+)
+SPLASH_PACK_SHA256 = "cd7df724ad407affb4c14a309cd2c37f6eeb8ec80011b17c98f23bb2df0e4a7a"
+SPLASH_MAX_PACK_BYTES = 12 * 1024 * 1024
 
 DB_FILENAME = "pilicbox_siparisler.db"
 SETTINGS_FILENAME = "pilicbox_ayarlar.json"
@@ -155,6 +168,8 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "turkce_ascii_cevir": False,
     "guncelleme_url": "",
     "otomatik_guncelleme_kontrol": True,
+    "acilis_animasyonu": True,
+    "acilis_sesi": True,
 }
 
 # Sıcak restoran POS teması
@@ -3422,6 +3437,337 @@ class UpdateManager:
 
 
 # ---------------------------------------------------------------------------
+# Animasyonlu Açılış Ekranı (Splash Screen) ve Paket Yönetimi
+# ---------------------------------------------------------------------------
+
+def validate_splash_pack(pack_path: Path) -> dict[str, object] | None:
+    """pilicbox_splash.pack arşivini doğrular ve meta/kare listesini döndürür."""
+    if not pack_path.exists() or not pack_path.is_file():
+        return None
+    try:
+        with zipfile.ZipFile(pack_path, "r") as zf:
+            names = set(zf.namelist())
+            if "meta.json" not in names:
+                return None
+            meta = json.loads(zf.read("meta.json").decode("utf-8"))
+            if not isinstance(meta, dict):
+                return None
+            frames = sorted(
+                n for n in names if n.startswith("frames/") and n.lower().endswith(".png")
+            )
+            if not frames:
+                return None
+            return {
+                "meta": meta,
+                "frames": frames,
+                "has_audio": "audio.wav" in names,
+            }
+    except Exception:
+        return None
+
+
+def ensure_splash_pack(
+    app_dir: Path,
+    allow_download: bool = True,
+    pack_url: str = SPLASH_PACK_URL,
+    pack_sha256: str = SPLASH_PACK_SHA256,
+    timeout: float = 15.0,
+    allow_local_http: bool = False,
+) -> Path | None:
+    """Açılış animasyonu paketi yerel diskteyse hemen döner; yoksa HTTPS + SHA-256 ile tek sefer indirir."""
+    pack_path = app_dir / SPLASH_PACK_FILENAME
+    if validate_splash_pack(pack_path) is not None:
+        return pack_path
+    if not allow_download or not pack_url or not pack_sha256:
+        return None
+    tmp_path = app_dir / f"{SPLASH_PACK_FILENAME}.tmp"
+    try:
+        UpdateManager.download_verified_file(
+            pack_url,
+            tmp_path,
+            pack_sha256,
+            max_bytes=SPLASH_MAX_PACK_BYTES,
+            timeout=timeout,
+            allow_local_http=allow_local_http,
+        )
+        if validate_splash_pack(tmp_path) is None:
+            tmp_path.unlink(missing_ok=True)
+            return None
+        os.replace(tmp_path, pack_path)
+        return pack_path
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+
+
+class SplashScreen(tk.Toplevel):
+    """Çerçevesiz, tıklama/Esc ile geçilebilir, sesli ve duvar saati senkronlu açılış ekranı."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        app_dir: Path,
+        play_sound: bool = True,
+        on_complete: Callable[[], None] | None = None,
+        allow_download: bool = True,
+        pack_url: str = SPLASH_PACK_URL,
+        pack_sha256: str = SPLASH_PACK_SHA256,
+    ) -> None:
+        super().__init__(parent)
+        self.app_dir = app_dir
+        self.play_sound = bool(play_sound)
+        self.on_complete = on_complete
+        self._allow_download = bool(allow_download)
+        self._pack_url = pack_url
+        self._pack_sha256 = pack_sha256
+
+        self._finished = False
+        self._after_id: str | None = None
+        self._zf: zipfile.ZipFile | None = None
+        self._frames: list[str] = []
+        self._fps = 16.0
+        self._duration = 10.0
+        self._t0 = 0.0
+        self._last_idx = -1
+        self._photo: tk.PhotoImage | None = None
+        self._sound_started = False
+
+        self.configure(bg="#111111", highlightbackground=COLORS["gold"], highlightthickness=1)
+        self.overrideredirect(True)
+        try:
+            self.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+
+        win_w, win_h = 642, 390
+        self.update_idletasks()
+        try:
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+        except tk.TclError:
+            sw, sh = 1280, 720
+        pos_x = max(0, (sw - win_w) // 2)
+        pos_y = max(0, (sh - win_h) // 2)
+        self.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+
+        self._stage = tk.Frame(self, bg="#111111", width=640, height=360)
+        self._stage.pack(fill="both", expand=True)
+        self._stage.pack_propagate(False)
+
+        self._img_lbl = tk.Label(self._stage, bg="#111111", bd=0, highlightthickness=0)
+        self._img_lbl.place(x=0, y=0, width=640, height=360)
+
+        self._wait_frame = tk.Frame(self._stage, bg="#111111")
+        self._wait_title = tk.Label(
+            self._wait_frame,
+            text="PiliçBox",
+            bg="#111111",
+            fg=COLORS["gold"],
+            font=("Segoe UI", 26, "bold"),
+        )
+        self._wait_title.pack(pady=(0, 8))
+        self._wait_sub = tk.Label(
+            self._wait_frame,
+            text="Açılış animasyonu ilk kez indiriliyor...",
+            bg="#111111",
+            fg="#CFC7BF",
+            font=("Segoe UI", 10),
+        )
+        self._wait_sub.pack()
+
+        self._footer = tk.Frame(self, bg="#111111", height=26)
+        self._footer.pack(fill="x", side="bottom")
+        self._footer.pack_propagate(False)
+
+        self._ver_lbl = tk.Label(
+            self._footer,
+            text=f"PiliçBox v{APP_VERSION}",
+            bg="#111111",
+            fg=COLORS["gold"],
+            font=("Segoe UI", 8, "bold"),
+            padx=10,
+        )
+        self._ver_lbl.pack(side="left")
+
+        self._skip_lbl = tk.Label(
+            self._footer,
+            text="Geçmek için tıklayın veya Esc",
+            bg="#111111",
+            fg="#9A9189",
+            font=("Segoe UI", 8),
+            padx=10,
+        )
+        self._skip_lbl.pack(side="right")
+
+        for w in (
+            self,
+            self._stage,
+            self._img_lbl,
+            self._wait_frame,
+            self._wait_title,
+            self._wait_sub,
+            self._footer,
+            self._ver_lbl,
+            self._skip_lbl,
+        ):
+            w.bind("<Button-1>", lambda _e: self._finish())
+        for seq in ("<Escape>", "<Return>", "<space>"):
+            self.bind(seq, lambda _e: self._finish())
+        self.protocol("WM_DELETE_WINDOW", self._finish)
+        try:
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+        pack_path = self.app_dir / SPLASH_PACK_FILENAME
+        if validate_splash_pack(pack_path) is not None:
+            self._start_playback(pack_path)
+        elif self._allow_download:
+            self._wait_frame.place(relx=0.5, rely=0.5, anchor="center")
+            self._begin_download()
+        else:
+            self._after_id = self.after(10, self._finish)
+
+    def _begin_download(self) -> None:
+        state: dict[str, object] = {"done": False, "path": None}
+
+        def _worker() -> None:
+            try:
+                state["path"] = ensure_splash_pack(
+                    self.app_dir,
+                    allow_download=True,
+                    pack_url=self._pack_url,
+                    pack_sha256=self._pack_sha256,
+                )
+            except Exception:
+                state["path"] = None
+            finally:
+                state["done"] = True
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        def _poll() -> None:
+            if self._finished:
+                return
+            if not state["done"]:
+                self._after_id = self.after(80, _poll)
+                return
+            self._after_id = None
+            self._wait_frame.place_forget()
+            found = state["path"]
+            if isinstance(found, Path) and validate_splash_pack(found) is not None:
+                self._start_playback(found)
+            else:
+                self._finish()
+
+        self._after_id = self.after(80, _poll)
+
+    def _maybe_start_audio(self) -> None:
+        if not self.play_sound or winsound is None or self._zf is None:
+            return
+        try:
+            info = self._zf.getinfo("audio.wav")
+        except KeyError:
+            return
+        try:
+            wav_path = Path(tempfile.gettempdir()) / "pilicbox_splash_audio.wav"
+            if not wav_path.exists() or wav_path.stat().st_size != info.file_size:
+                wav_path.write_bytes(self._zf.read("audio.wav"))
+            winsound.PlaySound(
+                str(wav_path),
+                winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+            )
+            self._sound_started = True
+        except Exception:
+            self._sound_started = False
+
+    def _start_playback(self, pack_path: Path) -> None:
+        if self._finished:
+            return
+        parsed = validate_splash_pack(pack_path)
+        if parsed is None:
+            self._finish()
+            return
+        try:
+            self._zf = zipfile.ZipFile(pack_path, "r")
+        except Exception:
+            self._finish()
+            return
+
+        meta = parsed["meta"]
+        self._frames = list(parsed["frames"])
+        self._fps = max(1.0, float(meta.get("fps", 16.0) or 16.0))
+        default_dur = len(self._frames) / self._fps
+        self._duration = max(0.5, float(meta.get("duration", default_dur) or default_dur))
+        self._last_idx = -1
+        self._t0 = time.perf_counter()
+        self._maybe_start_audio()
+        self._render_frame(0)
+        self._after_id = self.after(20, self._tick)
+
+    def _render_frame(self, idx: int) -> None:
+        if self._zf is None or not (0 <= idx < len(self._frames)):
+            return
+        if idx == self._last_idx:
+            return
+        try:
+            raw_png = self._zf.read(self._frames[idx])
+            photo = tk.PhotoImage(data=raw_png)
+            self._img_lbl.configure(image=photo)
+            self._photo = photo
+            self._last_idx = idx
+        except Exception:
+            pass
+
+    def _tick(self) -> None:
+        if self._finished:
+            return
+        elapsed = time.perf_counter() - self._t0
+        if elapsed >= self._duration + 0.15:
+            self._finish()
+            return
+        target_idx = min(len(self._frames) - 1, int(elapsed * self._fps))
+        self._render_frame(target_idx)
+        self._after_id = self.after(20, self._tick)
+
+    def _finish(self) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+        if self._sound_started and winsound is not None:
+            try:
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            except Exception:
+                pass
+            self._sound_started = False
+        if self._zf is not None:
+            try:
+                self._zf.close()
+            except Exception:
+                pass
+            self._zf = None
+        self._photo = None
+        try:
+            if self.winfo_exists():
+                self.destroy()
+        except tk.TclError:
+            pass
+        if callable(self.on_complete):
+            cb = self.on_complete
+            self.on_complete = None
+            cb()
+
+
+# ---------------------------------------------------------------------------
 # Windows Çalışma Zamanı Bağımlılık Kontrolü
 # ---------------------------------------------------------------------------
 
@@ -6368,7 +6714,7 @@ class UpdateDialog(tk.Toplevel):
         self.configure(bg=COLORS["bg"])
         self.transient(parent)
         self.grab_set()
-        _fit_window_geometry(self, 680, 560, 600, 480)
+        _fit_window_geometry(self, 700, 635, 620, 560)
         self.bind("<Escape>", lambda _e: self.destroy())
 
         self.settings = settings
@@ -6383,6 +6729,12 @@ class UpdateDialog(tk.Toplevel):
         self.url_var = tk.StringVar(value=saved_url or DEFAULT_UPDATE_MANIFEST_URL)
         self.auto_check_var = tk.BooleanVar(
             value=bool(settings.get("otomatik_guncelleme_kontrol", True))
+        )
+        self.splash_enabled_var = tk.BooleanVar(
+            value=bool(settings.get("acilis_animasyonu", True))
+        )
+        self.splash_sound_var = tk.BooleanVar(
+            value=bool(settings.get("acilis_sesi", True))
         )
         self.progress_var = tk.DoubleVar(value=0.0)
         self.progress_text_var = tk.StringVar(value="")
@@ -6559,7 +6911,7 @@ class UpdateDialog(tk.Toplevel):
             font=("Segoe UI", 8),
         ).pack(anchor="w")
 
-        # Kart 2: Güncelleme kaynağı ayarları
+        # Kart 2: Uygulama ve güncelleme kaynağı ayarları
         cfg_outer, cfg_card = create_elevated_card(
             body, bg=COLORS["card"], accent=COLORS["gold"], padx=14, pady=10
         )
@@ -6567,7 +6919,7 @@ class UpdateDialog(tk.Toplevel):
 
         tk.Label(
             cfg_card,
-            text="GÜNCELLEME KAYNAĞI AYARLARI",
+            text="UYGULAMA VE GÜNCELLEME AYARLARI",
             bg=COLORS["card"],
             fg=COLORS["gold_text"],
             font=("Segoe UI", 9, "bold"),
@@ -6586,7 +6938,51 @@ class UpdateDialog(tk.Toplevel):
             cfg_card,
             text="Açılışta yeni sürümü arka planda kontrol et (internet varsa, sessiz)",
             variable=self.auto_check_var,
-        ).pack(anchor="w")
+        ).pack(anchor="w", pady=(0, 6))
+
+        splash_row = tk.Frame(cfg_card, bg=COLORS["card"])
+        splash_row.pack(fill="x")
+        ttk.Checkbutton(
+            splash_row,
+            text="Açılış animasyonunu göster",
+            variable=self.splash_enabled_var,
+        ).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(
+            splash_row,
+            text="Sesli",
+            variable=self.splash_sound_var,
+        ).pack(side="left")
+        RoundedButton(
+            splash_row,
+            text="▸ Önizle",
+            command=self._preview_splash,
+            variant="outline",
+            padx=10,
+            pady=4,
+            bg=COLORS["card"],
+        ).pack(side="right")
+
+    def _preview_splash(self) -> None:
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        dlg = SplashScreen(
+            self,
+            app_dir=self.app_dir,
+            play_sound=bool(self.splash_sound_var.get()),
+            on_complete=lambda: None,
+        )
+        try:
+            dlg.grab_set()
+        except tk.TclError:
+            pass
+        self.wait_window(dlg)
+        try:
+            if self.winfo_exists():
+                self.grab_set()
+        except tk.TclError:
+            pass
 
     def _set_status(self, text: str, bg: str, fg: str, border: str) -> None:
         self.status_lbl.configure(text=text, bg=bg, fg=fg, highlightbackground=border)
@@ -6608,6 +7004,8 @@ class UpdateDialog(tk.Toplevel):
             {
                 "guncelleme_url": raw_url,
                 "otomatik_guncelleme_kontrol": bool(self.auto_check_var.get()),
+                "acilis_animasyonu": bool(self.splash_enabled_var.get()),
+                "acilis_sesi": bool(self.splash_sound_var.get()),
             }
         )
         return raw_url or DEFAULT_UPDATE_MANIFEST_URL
@@ -9163,9 +9561,39 @@ class PilicBoxApp:
 def main() -> None:
     set_windows_dpi_awareness()
     root = tk.Tk()
-    if sys.platform == "win32":
-        check_windows_runtime_dependencies(parent=root)
-    PilicBoxApp(root)
+    app_dir = get_app_dir()
+    boot_settings = SettingsManager(app_dir / SETTINGS_FILENAME)
+
+    started = {"done": False}
+
+    def _start_main_window() -> None:
+        if started["done"]:
+            return
+        started["done"] = True
+        try:
+            if sys.platform == "win32":
+                check_windows_runtime_dependencies(parent=root)
+            PilicBoxApp(root, app_dir=app_dir)
+            root.deiconify()
+            root.lift()
+        except Exception:
+            try:
+                root.deiconify()
+            except Exception:
+                pass
+            raise
+
+    if bool(boot_settings.get("acilis_animasyonu", True)):
+        root.withdraw()
+        SplashScreen(
+            root,
+            app_dir=app_dir,
+            play_sound=bool(boot_settings.get("acilis_sesi", True)),
+            on_complete=_start_main_window,
+            allow_download=True,
+        )
+    else:
+        _start_main_window()
     root.mainloop()
 
 
