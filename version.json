@@ -1,13 +1,13 @@
 {
-  "version": "2.7.1",
-  "released_at": "29.12.2026",
+  "version": "2.8.0",
+  "released_at": "30.12.2026",
   "mode": "script",
   "notes": [
-    "Şeffaf arka planlı açılış logosu: siyah kutu ve altın çerçeve tamamen kaldırıldı.",
-    "Alttaki PiliçBox v2.7.0 ve Geçmek için tıklayın/Esc yazıları kaldırıldı (tıklama ve Esc sessizce çalışır).",
-    "Logo 1.75× büyütüldü ve boş kenarlar sıkıca kırpıldı (675×630).",
-    "Eski v2.7.0 animasyon paketi ilk açılışta SHA-256 kontrolüyle otomatik şeffaf paketle (3.09 MB) yenilenir."
+    "Mutfak Planı: Seçili saat dilimine tıklandığında o dilimdeki tüm siparişler ve mutfak notları alt tabloda listelenir.",
+    "Özel mutfak notları üst KPI şeridinde, saatlik tabloda (★ N) ve alt kartta amber vurgu şeridiyle öne çıkarılır.",
+    "Dilim ürün özeti kesilmeden tam gösterilir; sipariş satırına çift/sağ tıklayarak Hızlı İşlem, Tahsilat veya Teslim Durumu anında güncellenir.",
+    "Mutfak hazırlık fişine ve canlı önizlemeye '! Not #XXXX (Ad): ...' satırları eklendi (32/42/48 karakter uyumlu)."
   ],
-  "script_url": "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.7.1/pilicbox_siparis.py",
-  "script_sha256": "4bc421cd7aa567a257268a87a30ad41a093344b142542816bc431a394d20308e"
+  "script_url": "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/v2.8.0/pilicbox_siparis.py",
+  "script_sha256": "72b7ae0c139e85fe09318f21f24b53a70abbdec0defef1014adcfc9bb0f3ab74"
 }

@@ -2429,3 +2429,220 @@ def test_splash_screen_pack_playback_skip_and_settings(tmp_path: Path) -> None:
     finally:
         root.destroy()
 
+
+def test_format_order_items_compact_and_kitchen_notes_plan() -> None:
+    products = [
+        {"id": 1, "ad": "Yılbaşı Menü", "fiyat": 1100.0},
+        {"id": 2, "ad": "Tam Tavuk Çevirme", "fiyat": 450.0},
+        {"id": 3, "ad": "İç Pilav", "fiyat": 180.0},
+    ]
+    compact = pb.format_order_items_compact(
+        "2 x Yılbaşı Menü (2.200,00 TL)\n1 x iç pilav (180,00 TL)\nSos ayrı paket",
+        products,
+    )
+    assert "2× Yılbaşı Menü" in compact
+    assert "1× İç Pilav" in compact
+    assert "Sos ayrı paket" in compact
+    assert "TL" not in compact
+    assert "(" not in compact
+
+    fallback_raw = pb.format_order_items_compact("Özel not satırı\nİkinci satır", products)
+    assert "Özel not satırı" in fallback_raw
+    assert "İkinci satır" in fallback_raw
+
+    orders = [
+        {
+            "id": 1,
+            "musteri_adi": "Ali Yılmaz",
+            "siparis_detayi": "1 x Yılbaşı Menü (1.100,00 TL)",
+            "teslim_sekli": "Gel-Al",
+            "teslim_tarihi": "31.12.2026",
+            "teslim_saati": "17.15",
+            "not_bilgisi": "",
+            "teslim_durumu": "Bekliyor",
+        },
+        {
+            "id": 2,
+            "musteri_adi": "Veli Kaya",
+            "siparis_detayi": "2 x Tam Tavuk Çevirme (900,00 TL)\n1 x İç Pilav (180,00 TL)",
+            "teslim_sekli": "Paket",
+            "teslim_tarihi": "31.12.2026",
+            "teslim_saati": "18.20",
+            "not_bilgisi": "Az pişmiş olsun\nPilav ayrı konsun",
+            "teslim_durumu": "Bekliyor",
+        },
+        {
+            "id": 3,
+            "musteri_adi": "Ayşe Demir",
+            "siparis_detayi": "1 x Yılbaşı Menü (1.100,00 TL)",
+            "teslim_sekli": "Gel-Al",
+            "teslim_tarihi": "31.12.2026",
+            "teslim_saati": "18.45",
+            "not_bilgisi": "Sossuz",
+            "teslim_durumu": "Bekliyor",
+        },
+    ]
+
+    plan = pb.build_hourly_production_plan(
+        orders, target_date="31.12.2026", only_pending=True, products_cache=products, slot_minutes=60
+    )
+    assert plan["total_notes"] == 2
+    s17, s18 = plan["slots"]
+    assert s17["slot_id"].startswith("31.12.2026|")
+    assert s17["note_count"] == 0
+    assert s17["kitchen_notes"] == []
+    assert s18["note_count"] == 2
+    assert [n["order_id"] for n in s18["kitchen_notes"]] == [2, 3]
+    assert s18["kitchen_notes"][0]["musteri_adi"] == "Veli Kaya"
+    assert s18["kitchen_notes"][0]["teslim_saati"] == "18.20"
+
+    for width in (32, 42, 48):
+        cfg = {**pb.DEFAULT_SETTINGS, "karakter_sayisi": width}
+        txt_with = pb.ReceiptEngine.format_kitchen_plan_receipt_text(plan, cfg, include_notes=True)
+        assert "! Not #0002" in txt_with
+        flat_with = " ".join(txt_with.split())
+        assert "Az pişmiş olsun / Pilav ayrı konsun" in flat_with
+        assert "! Not #0003" in txt_with
+        for line in txt_with.splitlines():
+            assert len(line) <= width, f"Kitchen note line exceeds {width}: {line!r}"
+        txt_without = pb.ReceiptEngine.format_kitchen_plan_receipt_text(plan, cfg, include_notes=False)
+        assert "! Not #" not in txt_without
+
+    cfg_ascii = {**pb.DEFAULT_SETTINGS, "karakter_sayisi": 32, "turkce_ascii_cevir": True}
+    txt_ascii = pb.ReceiptEngine.format_kitchen_plan_receipt_text(plan, cfg_ascii, include_notes=True)
+    txt_ascii.encode("ascii", errors="strict")
+
+
+def test_kitchen_plan_dialog_slot_drilldown_notes_and_actions(tmp_path: Path) -> None:
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        app = pb.PilicBoxApp(root, app_dir=tmp_path)
+        oid_17 = app.db.add_order(
+            {
+                "musteri_adi": "Notsuz Müşteri",
+                "telefon": "0532 100 00 01",
+                "siparis_detayi": "1 x Tam Tavuk Çevirme (450,00 TL)",
+                "teslim_sekli": "Gel-Al",
+                "adres": "",
+                "teslim_tarihi": "31.12.2026",
+                "teslim_saati": "17.15",
+                "toplam_tutar": 450.0,
+                "ucret_durumu": "Alındı",
+                "odeme_yontemi": "Nakit",
+                "alinan_miktar": 450.0,
+                "not_bilgisi": "",
+                "teslim_durumu": "Bekliyor",
+            }
+        )
+        oid_18_a = app.db.add_order(
+            {
+                "musteri_adi": "Mehmet Can",
+                "telefon": "0533 200 00 02",
+                "siparis_detayi": "2 x Yılbaşı Menü (2.200,00 TL)\n1 x İç Pilav (180,00 TL)",
+                "teslim_sekli": "Paket",
+                "adres": "Nilüfer Cad. No:12",
+                "teslim_tarihi": "31.12.2026",
+                "teslim_saati": "18.10",
+                "toplam_tutar": 2580.0,
+                "ucret_durumu": "Bir kısmı alındı",
+                "odeme_yontemi": "Nakit",
+                "alinan_miktar": 1000.0,
+                "not_bilgisi": "Az pişmiş, pilav ayrı",
+                "teslim_durumu": "Bekliyor",
+            }
+        )
+        oid_18_b = app.db.add_order(
+            {
+                "musteri_adi": "Zeynep Ak",
+                "telefon": "0534 300 00 03",
+                "siparis_detayi": "1 x Yarım Tavuk (250,00 TL)",
+                "teslim_sekli": "Gel-Al",
+                "adres": "",
+                "teslim_tarihi": "31.12.2026",
+                "teslim_saati": "18.40",
+                "toplam_tutar": 250.0,
+                "ucret_durumu": "Alındı",
+                "odeme_yontemi": "Kart",
+                "alinan_miktar": 250.0,
+                "not_bilgisi": "",
+                "teslim_durumu": "Bekliyor",
+            }
+        )
+        app.refresh_orders()
+
+        changed_calls: list[bool] = []
+        edited_orders: list[dict[str, object]] = []
+
+        def _on_change() -> None:
+            changed_calls.append(True)
+            app._on_quick_action_changed()
+
+        def _on_edit(o: dict[str, object]) -> None:
+            edited_orders.append(o)
+            app._on_quick_action_edit_full(o)
+
+        kp = pb.KitchenPlanDialog(
+            root,
+            app.db,
+            app.settings,
+            initial_date="31.12.2026",
+            on_change=_on_change,
+            on_edit_order=_on_edit,
+            on_order_deleted=app._on_quick_action_deleted,
+        )
+        root.update()
+
+        slot_ids = list(kp.tree.get_children())
+        assert len(slot_ids) == 2
+        # İlk dilim (17.00 - 17.59, notsuz) otomatik seçilmeli
+        assert kp.tree.selection()[0] == slot_ids[0]
+        assert list(kp.detail_tree.get_children()) == [str(oid_17)]
+        assert kp._slot_notes_lbl.winfo_manager() == ""
+        assert "1× Tam Tavuk Çevirme" in kp._slot_summary_var.get()
+
+        # İkinci dilime (18.00 - 18.59, notlu) geçince alt tablo ve vurgu şeridi güncellenmeli
+        assert "has_note" in kp.tree.item(slot_ids[1], "tags")
+        kp.tree.selection_set(slot_ids[1])
+        kp._on_slot_selected()
+        root.update()
+        assert list(kp.detail_tree.get_children()) == [str(oid_18_a), str(oid_18_b)]
+        assert "has_note" in kp.detail_tree.item(str(oid_18_a), "tags")
+        assert kp._slot_notes_lbl.winfo_manager() == "pack"
+        assert "Az pişmiş, pilav ayrı" in kp._slot_notes_var.get()
+        assert "2× Yılbaşı Menü" in kp._slot_summary_var.get()
+        assert "1× İç Pilav" in kp._slot_summary_var.get()
+        assert "! Not #" in kp.preview_text.get("1.0", "end-1c")
+
+        # Kalan borç uyarılı teslim etme
+        kp.detail_tree.selection_set(str(oid_18_a))
+        with mock.patch("pilicbox_siparis.messagebox.askyesno", return_value=True) as mock_ask:
+            kp._toggle_selected_order_delivery()
+            mock_ask.assert_called_once()
+        assert changed_calls == [True]
+        assert app.db.get_order(oid_18_a)["teslim_durumu"] == "Teslim Edildi"
+        # "Sadece Bekleyen Siparişler" açık olduğu için artık 18.00 diliminde sadece oid_18_b kalmalı
+        assert list(kp.detail_tree.get_children()) == [str(oid_18_b)]
+
+        # Hızlı işlem -> Tam düzenle akışı TclError vermeden KitchenPlanDialog'u kapatıp ana formu doldurmalı
+        kp.detail_tree.selection_set(str(oid_18_b))
+        orig_wait = kp.wait_window
+
+        def _fake_wait(dlg: tk.Toplevel) -> None:
+            assert isinstance(dlg, pb.OrderQuickActionDialog)
+            root.after(20, dlg._edit_full)
+            orig_wait(dlg)
+
+        with mock.patch.object(kp, "wait_window", side_effect=_fake_wait):
+            kp._open_selected_order_quick_action()
+        root.update()
+        assert not kp.winfo_exists()
+        assert len(edited_orders) == 1
+        assert int(edited_orders[0]["id"]) == oid_18_b
+        assert app.editing_order_id == oid_18_b
+
+        app.db.close()
+    finally:
+        root.destroy()
+
+

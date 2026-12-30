@@ -64,7 +64,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 APP_TITLE = "Piliçbox Rezervasyon Portalı"
-APP_VERSION = "2.7.1"
+APP_VERSION = "2.8.0"
 
 DEFAULT_UPDATE_MANIFEST_URL = (
     "https://raw.githubusercontent.com/Erenugr/pilicbox-siparis/main/version.json"
@@ -1033,6 +1033,22 @@ def parse_order_items(
     return (items, custom_lines)
 
 
+def format_order_items_compact(
+    detail_text: str,
+    products_cache: list[dict[str, object]] | None = None,
+) -> str:
+    """Sipariş detayını fiyat parantezleri olmadan kompakt tek satır olarak döndürür."""
+    items, custom_lines = parse_order_items(detail_text, products_cache)
+    parts: list[str] = []
+    if items:
+        parts.append(", ".join(f"{qty}× {name}" for name, qty in items))
+    if custom_lines:
+        parts.append(" • ".join(custom_lines))
+    if parts:
+        return " • ".join(parts)
+    return " ".join(ln.strip() for ln in (detail_text or "").splitlines() if ln.strip())
+
+
 def build_hourly_production_plan(
     orders: list[dict[str, object]],
     target_date: str = "Tümü",
@@ -1069,6 +1085,7 @@ def build_hourly_production_plan(
     total_gel_al = 0
     total_paket = 0
     total_units = 0
+    total_notes = 0
     dates_set: set[str] = set()
 
     for o in filtered:
@@ -1101,6 +1118,7 @@ def build_hourly_production_plan(
                 "paket_count": 0,
                 "items_map": {},
                 "custom_lines": [],
+                "kitchen_notes": [],
                 "orders": [],
             }
         slot = slots_map[gkey]
@@ -1114,6 +1132,19 @@ def build_hourly_production_plan(
         slot["orders"].append(o)  # type: ignore[union-attr]
 
         oid = int(o.get("id", 0) or 0)
+        note_text = str(o.get("not_bilgisi", "") or "").strip()
+        if note_text:
+            slot["kitchen_notes"].append(  # type: ignore[union-attr]
+                {
+                    "order_id": oid,
+                    "musteri_adi": str(o.get("musteri_adi", "")).strip(),
+                    "teslim_saati": str(o.get("teslim_saati", "")).strip(),
+                    "teslim_sekli": str(o.get("teslim_sekli", "Gel-Al")).strip(),
+                    "note": note_text,
+                }
+            )
+            total_notes += 1
+
         items, custom = parse_order_items(str(o.get("siparis_detayi", "")), products_cache)
         slot_items_map: dict[str, int] = slot["items_map"]  # type: ignore[assignment]
         for prod_name, qty in items:
@@ -1134,8 +1165,10 @@ def build_hourly_production_plan(
         sorted_items = sorted(
             [(display_map[k], v) for k, v in sm.items()], key=_item_sort_key
         )
+        kitchen_notes: list[dict[str, object]] = list(raw_slot["kitchen_notes"])  # type: ignore[arg-type]
         slots_out.append(
             {
+                "slot_id": f"{tarih}|{slot_key}|{slot_label}",
                 "tarih": tarih,
                 "slot_label": slot_label,
                 "order_count": int(raw_slot["order_count"]),  # type: ignore[arg-type]
@@ -1143,6 +1176,8 @@ def build_hourly_production_plan(
                 "paket_count": int(raw_slot["paket_count"]),  # type: ignore[arg-type]
                 "items": sorted_items,
                 "custom_lines": list(raw_slot["custom_lines"]),  # type: ignore[arg-type]
+                "kitchen_notes": kitchen_notes,
+                "note_count": len(kitchen_notes),
                 "orders": list(raw_slot["orders"]),  # type: ignore[arg-type]
             }
         )
@@ -1162,6 +1197,7 @@ def build_hourly_production_plan(
         "total_gel_al": total_gel_al,
         "total_paket": total_paket,
         "total_units": total_units,
+        "total_notes": total_notes,
         "dates_included": dates_included,
     }
 
@@ -2090,6 +2126,7 @@ class ReceiptEngine:
         cls,
         plan: dict[str, object],
         settings: dict[str, object],
+        include_notes: bool = True,
     ) -> str:
         width = max(24, min(64, int(settings.get("karakter_sayisi", 42) or 42)))
         header = str(settings.get("fis_basligi", "PİLİÇBOX")).strip() or "PİLİÇBOX"
@@ -2154,6 +2191,19 @@ class ReceiptEngine:
                 custom_lines: list[str] = list(slot.get("custom_lines") or [])  # type: ignore[arg-type]
                 for cl in custom_lines:
                     lines.extend(cls._wrap_text(f"  * Ek: {cl}", width))
+
+                if include_notes:
+                    kitchen_notes: list[dict[str, object]] = list(slot.get("kitchen_notes") or [])  # type: ignore[arg-type]
+                    for kn in kitchen_notes:
+                        nid = int(kn.get("order_id", 0) or 0)
+                        nm = str(kn.get("musteri_adi", "")).strip()
+                        raw_note = str(kn.get("note", "") or "")
+                        clean_note = " / ".join(
+                            ln.strip() for ln in raw_note.splitlines() if ln.strip()
+                        )
+                        if clean_note:
+                            note_line = f"  ! Not #{nid:04d} ({nm}): {clean_note}"
+                            lines.extend(cls._wrap_text(note_line, width))
                 lines.append("-" * width)
 
         text = "\n".join(lines).replace("₺", "TL")
@@ -4606,17 +4656,29 @@ class KitchenPlanDialog(tk.Toplevel):
         db: OrderDatabase,
         settings: SettingsManager,
         initial_date: str = "Tümü",
+        on_change: Callable[[], None] | None = None,
+        on_edit_order: Callable[[dict[str, object]], None] | None = None,
+        on_order_deleted: Callable[[int], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.title("Mutfak / Fırın Saatlik Üretim Planı")
         self.configure(bg=COLORS["bg"])
         self.transient(parent)
         self.grab_set()
-        self.scale = _fit_window_geometry(self, 1160, 680, 960, 560)
+        self.scale = _fit_window_geometry(self, 1300, 760, 1040, 620)
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         self.db = db
         self.settings = settings
+        self.on_change = on_change
+        self.on_edit_order = on_edit_order
+        self.on_order_deleted = on_order_deleted
         self.plan: dict[str, object] = {}
+        self._slots_by_iid: dict[str, dict[str, object]] = {}
+        self._selected_slot_id: str | None = None
+        self._detail_orders_by_id: dict[int, dict[str, object]] = {}
+        self._products_cache: list[dict[str, object]] = []
+        self._refreshing = False
 
         all_orders = self.db.list_orders()
         all_dates = sorted(
@@ -4643,6 +4705,10 @@ class KitchenPlanDialog(tk.Toplevel):
         self.slot_var = tk.StringVar(value="60")
         self.only_pending_var = tk.BooleanVar(value=True)
         self._custom_notes_var = tk.StringVar(value="")
+        self._slot_detail_title_var = tk.StringVar(value="SEÇİLİ SAAT DİLİMİ SİPARİŞLERİ & MUTFAK NOTLARI")
+        self._slot_summary_var = tk.StringVar(value="İncelemek için üst tablodan bir saat dilimi seçin.")
+        self._slot_notes_var = tk.StringVar(value="")
+        self._slot_note_badge_var = tk.StringVar(value="")
 
         self._build_ui()
         self.date_var.trace_add("write", lambda *_a: self.refresh_plan())
@@ -4655,7 +4721,7 @@ class KitchenPlanDialog(tk.Toplevel):
 
     def _build_ui(self) -> None:
         # Üst koyu bordo başlık + altın çizgi
-        topbar = tk.Frame(self, bg=COLORS["header_bg"], padx=16, pady=12)
+        topbar = tk.Frame(self, bg=COLORS["header_bg"], padx=16, pady=6)
         topbar.pack(fill="x")
         tk.Label(
             topbar,
@@ -4666,15 +4732,15 @@ class KitchenPlanDialog(tk.Toplevel):
         ).pack(anchor="w")
         tk.Label(
             topbar,
-            text="Seçili gün için saat dilimlerine göre hazırlanacak ürün adetleri ve tek tıkla Mutfak Hazırlık Fişi",
+            text="Saat dilimine tıklayarak o saatteki siparişleri ve mutfak notlarını görün; çift tıklayarak hızlı işlem yapın",
             bg=COLORS["header_bg"],
             fg="#F3DCDF",
             font=("Segoe UI", 8),
-        ).pack(anchor="w", pady=(2, 0))
+        ).pack(anchor="w", pady=(1, 0))
         tk.Frame(self, bg=COLORS["gold"], height=3).pack(fill="x")
 
         # Alt sabit işlem çubuğu (her zaman görünür kalması için side="bottom")
-        btn_bar = tk.Frame(self, bg=COLORS["surface_soft"], padx=14, pady=10)
+        btn_bar = tk.Frame(self, bg=COLORS["surface_soft"], padx=14, pady=6)
         btn_bar.pack(side="bottom", fill="x")
         tk.Frame(self, bg=COLORS["border"], height=1).pack(side="bottom", fill="x")
 
@@ -4684,7 +4750,7 @@ class KitchenPlanDialog(tk.Toplevel):
             command=self._print_plan,
             variant="primary",
             padx=14,
-            pady=7,
+            pady=5,
             bg=COLORS["surface_soft"],
         ).pack(side="left", padx=(0, 8))
         RoundedButton(
@@ -4693,7 +4759,7 @@ class KitchenPlanDialog(tk.Toplevel):
             command=self._save_txt,
             variant="secondary",
             padx=12,
-            pady=7,
+            pady=5,
             bg=COLORS["surface_soft"],
         ).pack(side="left", padx=(0, 8))
         RoundedButton(
@@ -4702,7 +4768,7 @@ class KitchenPlanDialog(tk.Toplevel):
             command=self._open_printer_settings,
             variant="gold",
             padx=12,
-            pady=7,
+            pady=5,
             bg=COLORS["surface_soft"],
         ).pack(side="left")
         RoundedButton(
@@ -4711,15 +4777,15 @@ class KitchenPlanDialog(tk.Toplevel):
             command=self.destroy,
             variant="secondary",
             padx=14,
-            pady=7,
+            pady=5,
             bg=COLORS["surface_soft"],
         ).pack(side="right")
 
         # Kontroller kartı
         ctrl_wrap = tk.Frame(self, bg=COLORS["bg"], padx=12, pady=0)
-        ctrl_wrap.pack(fill="x", pady=(10, 6))
+        ctrl_wrap.pack(fill="x", pady=(5, 4))
         ctrl_outer, ctrl = create_elevated_card(
-            ctrl_wrap, bg=COLORS["card"], accent=COLORS["primary"], padx=12, pady=8
+            ctrl_wrap, bg=COLORS["card"], accent=COLORS["primary"], padx=12, pady=4
         )
         ctrl_outer.pack(fill="x")
 
@@ -4760,30 +4826,36 @@ class KitchenPlanDialog(tk.Toplevel):
             command=self.refresh_plan,
             variant="chip",
             padx=11,
-            pady=4,
+            pady=3,
             font_size=8,
             bg=COLORS["card"],
         ).pack(side="right")
 
         # Genel Toplam Hap (Pill) Şeridi
         totals_wrap = tk.Frame(self, bg=COLORS["bg"], padx=12, pady=0)
-        totals_wrap.pack(fill="x", pady=(0, 6))
+        totals_wrap.pack(fill="x", pady=(0, 4))
         totals_outer, self.totals_strip = create_elevated_card(
-            totals_wrap, bg=COLORS["surface_soft"], accent=COLORS["gold"], padx=12, pady=7
+            totals_wrap, bg=COLORS["surface_soft"], accent=COLORS["gold"], padx=12, pady=4
         )
         totals_outer.pack(fill="x")
 
         # 2 Sütunlu Ana Gövde
         body = tk.Frame(self, bg=COLORS["bg"], padx=12, pady=0)
-        body.pack(fill="both", expand=True, pady=(0, 10))
-        body.columnconfigure(0, weight=5)
-        body.columnconfigure(1, weight=4, minsize=self.sc(430))
+        body.pack(fill="both", expand=True, pady=(0, 5))
+        body.columnconfigure(0, weight=8, minsize=self.sc(660))
+        body.columnconfigure(1, weight=4, minsize=self.sc(380))
         body.rowconfigure(0, weight=1)
 
-        # Sol: Saatlik Hazırlık Tablosu
-        left_outer, left = create_elevated_card(body, bg=COLORS["card"], padx=10, pady=8)
-        left_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        section_heading(left, "SAATLİK HAZIRLIK TABLOSU").pack(fill="x", pady=(0, 6))
+        # Sol Kolon: Üstte Saatlik Özet Tablosu, Altta Seçili Dilim Siparişleri ve Mutfak Notları
+        left_col = tk.Frame(body, bg=COLORS["bg"])
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left_col.columnconfigure(0, weight=1)
+        left_col.rowconfigure(0, weight=2)
+        left_col.rowconfigure(1, weight=3)
+
+        left_outer, left = create_elevated_card(left_col, bg=COLORS["card"], padx=10, pady=5)
+        left_outer.grid(row=0, column=0, sticky="nsew")
+        section_heading(left, "SAATLİK HAZIRLIK TABLOSU").pack(fill="x", pady=(0, 3))
 
         self._custom_lbl = tk.Label(
             left,
@@ -4796,51 +4868,208 @@ class KitchenPlanDialog(tk.Toplevel):
             anchor="w",
             justify="left",
             padx=8,
-            pady=4,
+            pady=2,
         )
 
         self._tree_font = tkfont.Font(root=self, family="Segoe UI", size=9)
         style = ttk.Style(self)
-        row_h = max(self.sc(34), self._tree_font.metrics("linespace") + self.sc(14))
+        row_h = max(self.sc(24), self._tree_font.metrics("linespace") + self.sc(6))
         style.configure("Kitchen.Treeview", font=self._tree_font, rowheight=row_h)
 
-        t_wrap = tk.Frame(left, bg=COLORS["card"])
-        t_wrap.pack(fill="both", expand=True)
-        cols = ("zaman", "siparis", "urunler", "adet")
+        self._upper_tree_wrap = tk.Frame(left, bg=COLORS["card"])
+        self._upper_tree_wrap.pack(fill="both", expand=True)
+        cols = ("zaman", "siparis", "urunler", "not_sayisi", "adet")
         self.tree = ttk.Treeview(
-            t_wrap, columns=cols, show="headings", style="Kitchen.Treeview", selectmode="browse"
+            self._upper_tree_wrap,
+            columns=cols,
+            show="headings",
+            style="Kitchen.Treeview",
+            selectmode="browse",
+            height=3,
         )
         specs = [
-            ("zaman", "Saat Dilimi", 130, "center"),
-            ("siparis", "Sipariş", 104, "center"),
-            ("urunler", "Hazırlanacak Ürünler", 300, "w"),
-            ("adet", "Adet", 68, "center"),
+            ("zaman", "Saat Dilimi", 106, "center"),
+            ("siparis", "Sipariş", 84, "center"),
+            ("urunler", "Hazırlanacak Ürünler", 340, "w"),
+            ("not_sayisi", "Not", 50, "center"),
+            ("adet", "Adet", 54, "center"),
         ]
         for cid, heading, width, anchor in specs:
             self.tree.heading(cid, text=heading)
             self.tree.column(
                 cid,
                 width=self.sc(width),
-                minwidth=self.sc(56),
+                minwidth=self.sc(160 if cid == "urunler" else (48 if cid == "adet" else 42)),
                 anchor=anchor,
                 stretch=(cid == "urunler"),
             )
         self.tree.tag_configure("even", background="#FFFFFF", foreground=COLORS["text"])
         self.tree.tag_configure("odd", background=COLORS["surface_soft"], foreground=COLORS["text"])
+        self.tree.tag_configure("has_note", background=COLORS["upcoming_bg"], foreground=COLORS["text"])
+        self.tree.bind("<<TreeviewSelect>>", self._on_slot_selected)
 
-        vsb = ttk.Scrollbar(t_wrap, orient="vertical", command=self.tree.yview)
-        hsb = ttk.Scrollbar(t_wrap, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        vsb = ttk.Scrollbar(self._upper_tree_wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
-        hsb.grid(row=1, column=0, sticky="ew")
-        t_wrap.rowconfigure(0, weight=1)
-        t_wrap.columnconfigure(0, weight=1)
+        self._upper_tree_wrap.rowconfigure(0, weight=1)
+        self._upper_tree_wrap.columnconfigure(0, weight=1)
+
+        # Alt Sol Kart: Seçili Saat Dilimi Siparişleri ve Mutfak Notları
+        detail_outer, detail_card = create_elevated_card(
+            left_col, bg=COLORS["card"], accent=COLORS["gold"], padx=10, pady=5
+        )
+        detail_outer.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
+
+        # Alt işlem satırını önce side="bottom" pack et (asla kırpılmasın)
+        detail_actions = tk.Frame(detail_card, bg=COLORS["card"], padx=0, pady=0)
+        detail_actions.pack(side="bottom", fill="x", pady=(4, 0))
+        tk.Label(
+            detail_actions,
+            text="Çift tık / sağ tık: Hızlı İşlem, Tahsilat ve Düzenleme",
+            bg=COLORS["card"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 8),
+        ).pack(side="left")
+        RoundedButton(
+            detail_actions,
+            text="▸ Hızlı İşlem",
+            command=self._open_selected_order_quick_action,
+            variant="primary",
+            padx=12,
+            pady=4,
+            font_size=8,
+            bg=COLORS["card"],
+        ).pack(side="right")
+        RoundedButton(
+            detail_actions,
+            text="✓ Teslim Durumu",
+            command=self._toggle_selected_order_delivery,
+            variant="success",
+            padx=11,
+            pady=4,
+            font_size=8,
+            bg=COLORS["card"],
+        ).pack(side="right", padx=(0, 6))
+
+        # Üst başlık satırı
+        detail_hdr = tk.Frame(detail_card, bg=COLORS["card"])
+        detail_hdr.pack(fill="x", pady=(0, 1))
+        tk.Label(
+            detail_hdr,
+            textvariable=self._slot_detail_title_var,
+            bg=COLORS["card"],
+            fg=COLORS["primary"],
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        self._slot_note_badge_lbl = tk.Label(
+            detail_hdr,
+            textvariable=self._slot_note_badge_var,
+            bg=COLORS["upcoming_bg"],
+            fg=COLORS["upcoming_fg"],
+            highlightbackground=COLORS["upcoming_border"],
+            highlightthickness=1,
+            font=("Segoe UI", 8, "bold"),
+            padx=7,
+            pady=1,
+        )
+        tk.Frame(detail_card, bg=COLORS["border"], height=1).pack(fill="x", pady=(1, 3))
+
+        # Seçili dilim tam ürün özeti (kesilmeden sarılır)
+        self._slot_summary_lbl = tk.Label(
+            detail_card,
+            textvariable=self._slot_summary_var,
+            bg=COLORS["surface_soft"],
+            fg=COLORS["text"],
+            highlightbackground=COLORS["border"],
+            highlightthickness=1,
+            font=("Segoe UI", 8),
+            anchor="w",
+            justify="left",
+            wraplength=self.sc(640),
+            padx=8,
+            pady=3,
+        )
+        self._slot_summary_lbl.pack(fill="x", pady=(0, 3))
+        self._slot_summary_lbl.bind(
+            "<Configure>",
+            lambda e: self._slot_summary_lbl.configure(wraplength=max(260, e.width - 18)),
+        )
+
+        # Özel mutfak notları vurgu şeridi (sadece notlu dilimde gösterilir)
+        self._slot_notes_lbl = tk.Label(
+            detail_card,
+            textvariable=self._slot_notes_var,
+            bg=COLORS["upcoming_bg"],
+            fg=COLORS["upcoming_fg"],
+            highlightbackground=COLORS["upcoming_border"],
+            highlightthickness=1,
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=self.sc(640),
+            padx=8,
+            pady=3,
+        )
+        self._slot_notes_lbl.bind(
+            "<Configure>",
+            lambda e: self._slot_notes_lbl.configure(wraplength=max(260, e.width - 18)),
+        )
+
+        # Seçili dilim sipariş tablosu
+        self._detail_tree_font = tkfont.Font(root=self, family="Segoe UI", size=9)
+        detail_row_h = max(self.sc(24), self._detail_tree_font.metrics("linespace") + self.sc(6))
+        style.configure("KitchenDetail.Treeview", font=self._detail_tree_font, rowheight=detail_row_h)
+
+        self._detail_tree_wrap = tk.Frame(detail_card, bg=COLORS["card"])
+        self._detail_tree_wrap.pack(fill="both", expand=True)
+        dcols = ("saat", "musteri", "sekil", "urunler", "not_bilgisi", "durum")
+        self.detail_tree = ttk.Treeview(
+            self._detail_tree_wrap,
+            columns=dcols,
+            show="headings",
+            style="KitchenDetail.Treeview",
+            selectmode="browse",
+            height=4,
+        )
+        dspecs = [
+            ("saat", "Saat", 48, "center", False),
+            ("musteri", "Müşteri", 146, "w", False),
+            ("sekil", "Teslim", 64, "center", False),
+            ("urunler", "Ürünler", 200, "w", True),
+            ("not_bilgisi", "Mutfak Notu", 160, "w", True),
+            ("durum", "Durum", 78, "center", False),
+        ]
+        for cid, heading, width, anchor, stretch in dspecs:
+            self.detail_tree.heading(cid, text=heading)
+            min_w = 110 if cid == "urunler" else (100 if cid == "not_bilgisi" else (90 if cid == "musteri" else 42))
+            self.detail_tree.column(
+                cid,
+                width=self.sc(width),
+                minwidth=self.sc(min_w),
+                anchor=anchor,
+                stretch=stretch,
+            )
+        self.detail_tree.tag_configure("delivered", background=COLORS["paid_bg"], foreground=COLORS["paid_fg"])
+        self.detail_tree.tag_configure("has_note", background=COLORS["upcoming_bg"], foreground=COLORS["upcoming_fg"])
+        self.detail_tree.tag_configure("even", background="#FFFFFF", foreground=COLORS["text"])
+        self.detail_tree.tag_configure("odd", background=COLORS["surface_soft"], foreground=COLORS["text"])
+        self.detail_tree.bind("<Double-1>", lambda _e: self._open_selected_order_quick_action())
+        self.detail_tree.bind("<Return>", lambda _e: self._open_selected_order_quick_action())
+        self.detail_tree.bind("<Button-3>", self._on_detail_right_click)
+
+        dvsb = ttk.Scrollbar(self._detail_tree_wrap, orient="vertical", command=self.detail_tree.yview)
+        self.detail_tree.configure(yscrollcommand=dvsb.set)
+        self.detail_tree.grid(row=0, column=0, sticky="nsew")
+        dvsb.grid(row=0, column=1, sticky="ns")
+        self._detail_tree_wrap.rowconfigure(0, weight=1)
+        self._detail_tree_wrap.columnconfigure(0, weight=1)
 
         # Sağ: Canlı Mutfak Fişi Önizleme
-        right_outer, right = create_elevated_card(body, bg=COLORS["card"], padx=10, pady=8)
+        right_outer, right = create_elevated_card(body, bg=COLORS["card"], padx=10, pady=5)
         right_outer.grid(row=0, column=1, sticky="nsew")
-        section_heading(right, "MUTFAK FİŞİ CANLI ÖNİZLEME").pack(fill="x", pady=(0, 6))
+        section_heading(right, "MUTFAK FİŞİ CANLI ÖNİZLEME").pack(fill="x", pady=(0, 4))
 
         p_wrap = tk.Frame(right, bg=COLORS["card"])
         p_wrap.pack(fill="both", expand=True)
@@ -4852,9 +5081,9 @@ class KitchenPlanDialog(tk.Toplevel):
             wrap="none",
             relief="solid",
             bd=1,
-            width=48,
+            width=45,
             padx=8,
-            pady=8,
+            pady=6,
         )
         pvsb = ttk.Scrollbar(p_wrap, orient="vertical", command=self.preview_text.yview)
         phsb = ttk.Scrollbar(p_wrap, orient="horizontal", command=self.preview_text.xview)
@@ -4884,11 +5113,12 @@ class KitchenPlanDialog(tk.Toplevel):
         except ValueError:
             slot_minutes = 60
 
+        self._products_cache = self.db.list_products()
         self.plan = build_hourly_production_plan(
             all_orders,
             target_date=target_date,
             only_pending=only_pending,
-            products_cache=self.db.list_products(),
+            products_cache=self._products_cache,
             slot_minutes=slot_minutes,
         )
 
@@ -4899,10 +5129,15 @@ class KitchenPlanDialog(tk.Toplevel):
         total_orders = int(self.plan["total_orders"])  # type: ignore[arg-type]
         total_gel_al = int(self.plan["total_gel_al"])  # type: ignore[arg-type]
         total_paket = int(self.plan["total_paket"])  # type: ignore[arg-type]
+        total_notes = int(self.plan.get("total_notes", 0) or 0)  # type: ignore[arg-type]
         summary_specs = [
             (f"Planlanan Sipariş: {total_orders}", COLORS["primary_light"], COLORS["primary"], COLORS["primary_border"]),
             (f"Gel-Al: {total_gel_al}  •  Paket: {total_paket}", COLORS["card"], COLORS["text"], COLORS["border"]),
         ]
+        if total_notes > 0:
+            summary_specs.append(
+                (f"★ Mutfak Notlu: {total_notes}", COLORS["upcoming_bg"], COLORS["upcoming_fg"], COLORS["upcoming_border"])
+            )
         for txt, bg_c, fg_c, bd_c in summary_specs:
             tk.Label(
                 self.totals_strip,
@@ -4938,42 +5173,266 @@ class KitchenPlanDialog(tk.Toplevel):
                 font=("Segoe UI", 8, "bold"),
             ).pack(side="left", padx=(2, 0))
 
-        # Tabloyu doldur
-        self.tree.delete(*self.tree.get_children())
-        slots: list[dict[str, object]] = list(self.plan["slots"])  # type: ignore[arg-type]
-        multi_date = len(list(self.plan["dates_included"])) > 1 or target_date == "Tümü"  # type: ignore[arg-type]
-        all_custom: list[str] = []
-        for idx, slot in enumerate(slots):
-            tarih = str(slot["tarih"])
-            label = str(slot["slot_label"])
-            zaman = f"{tarih}  {label}" if multi_date else label
-            siparis_txt = f"{slot['order_count']} (G:{slot['gel_al_count']} P:{slot['paket_count']})"
-            items: list[tuple[str, int]] = list(slot["items"])  # type: ignore[arg-type]
-            urun_txt = ", ".join(f"{qty}× {name}" for name, qty in items) if items else "Özel satır"
-            adet_sum = sum(qty for _, qty in items)
-            tag = "even" if idx % 2 == 0 else "odd"
-            self.tree.insert("", "end", values=(zaman, siparis_txt, urun_txt, adet_sum), tags=(tag,))
-            all_custom.extend(list(slot["custom_lines"]))  # type: ignore[arg-type]
+        # Saatlik tabloyu doldur
+        prev_slot_id = self._selected_slot_id
+        self._refreshing = True
+        try:
+            self.tree.delete(*self.tree.get_children())
+            self._slots_by_iid.clear()
+            slots: list[dict[str, object]] = list(self.plan["slots"])  # type: ignore[arg-type]
+            multi_date = len(list(self.plan["dates_included"])) > 1 or target_date == "Tümü"  # type: ignore[arg-type]
+            self.tree.column("zaman", width=self.sc(148 if multi_date else 106))
+            all_custom: list[str] = []
+            for idx, slot in enumerate(slots):
+                slot_id = str(slot.get("slot_id") or f"{slot['tarih']}|{slot['slot_label']}|{idx}")
+                tarih = str(slot["tarih"])
+                label = str(slot["slot_label"])
+                zaman = f"{tarih}  {label}" if multi_date else label
+                siparis_txt = f"{slot['order_count']} (G:{slot['gel_al_count']} P:{slot['paket_count']})"
+                items: list[tuple[str, int]] = list(slot["items"])  # type: ignore[arg-type]
+                urun_txt = ", ".join(f"{qty}× {name}" for name, qty in items) if items else "Özel satır"
+                note_count = int(slot.get("note_count", 0) or 0)
+                not_txt = f"★ {note_count}" if note_count > 0 else "—"
+                adet_sum = sum(qty for _, qty in items)
+                tag = "has_note" if note_count > 0 else ("even" if idx % 2 == 0 else "odd")
+                self._slots_by_iid[slot_id] = slot
+                self.tree.insert(
+                    "",
+                    "end",
+                    iid=slot_id,
+                    values=(zaman, siparis_txt, urun_txt, not_txt, adet_sum),
+                    tags=(tag,),
+                )
+                all_custom.extend(list(slot["custom_lines"]))  # type: ignore[arg-type]
 
-        if all_custom:
-            shown = "  •  ".join(all_custom[:4])
-            extra = f" (+{len(all_custom) - 4})" if len(all_custom) > 4 else ""
-            self._custom_notes_var.set(f"Özel Satırlar: {shown}{extra}")
-            self._custom_lbl.pack(side="bottom", fill="x", pady=(6, 0))
-        else:
-            self._custom_notes_var.set("")
-            self._custom_lbl.pack_forget()
+            if all_custom:
+                shown = "  •  ".join(all_custom[:4])
+                extra = f" (+{len(all_custom) - 4})" if len(all_custom) > 4 else ""
+                self._custom_notes_var.set(f"Özel Satırlar: {shown}{extra}")
+                self._custom_lbl.pack(side="bottom", fill="x", pady=(3, 0), before=self._upper_tree_wrap)
+            else:
+                self._custom_notes_var.set("")
+                self._custom_lbl.pack_forget()
+
+            # Önceki seçili slot varsa onu koru, yoksa ilk slotu otomatik seç
+            if prev_slot_id and prev_slot_id in self._slots_by_iid:
+                self._selected_slot_id = prev_slot_id
+                self.tree.selection_set(prev_slot_id)
+                self.tree.focus(prev_slot_id)
+            elif self._slots_by_iid:
+                first_id = next(iter(self._slots_by_iid.keys()))
+                self._selected_slot_id = first_id
+                self.tree.selection_set(first_id)
+                self.tree.focus(first_id)
+            else:
+                self._selected_slot_id = None
+        finally:
+            self._refreshing = False
+
+        self._render_selected_slot_details()
 
         # Canlı fiş önizlemesini yenile
-        text = ReceiptEngine.format_kitchen_plan_receipt_text(self.plan, self.settings.data)
+        text = ReceiptEngine.format_kitchen_plan_receipt_text(
+            self.plan, self.settings.data, include_notes=True
+        )
         self.preview_text.configure(state="normal")
         self.preview_text.delete("1.0", "end")
         self.preview_text.insert("1.0", text)
         self.preview_text.configure(state="disabled")
 
+    def _on_slot_selected(self, _event: tk.Event | None = None) -> None:
+        if self._refreshing:
+            return
+        sel = self.tree.selection()
+        if not sel:
+            self._selected_slot_id = None
+        else:
+            self._selected_slot_id = sel[0]
+        self._render_selected_slot_details()
+
+    def _render_selected_slot_details(self) -> None:
+        self.detail_tree.delete(*self.detail_tree.get_children())
+        self._detail_orders_by_id.clear()
+
+        slot = self._slots_by_iid.get(self._selected_slot_id) if self._selected_slot_id else None
+        if not slot:
+            self._slot_detail_title_var.set("SEÇİLİ SAAT DİLİMİ SİPARİŞLERİ & MUTFAK NOTLARI")
+            self._slot_note_badge_var.set("")
+            self._slot_note_badge_lbl.pack_forget()
+            self._slot_summary_var.set("Bu filtrede gösterilecek saat dilimi bulunamadı.")
+            self._slot_notes_var.set("")
+            self._slot_notes_lbl.pack_forget()
+            return
+
+        tarih = str(slot.get("tarih", ""))
+        label = str(slot.get("slot_label", ""))
+        ocnt = int(slot.get("order_count", 0) or 0)
+        gcnt = int(slot.get("gel_al_count", 0) or 0)
+        pcnt = int(slot.get("paket_count", 0) or 0)
+        multi_date = len(list(self.plan.get("dates_included") or [])) > 1 or self.date_var.get() == "Tümü"  # type: ignore[arg-type]
+        disp_label = f"{tarih}  {label}" if multi_date and tarih else label
+        self._slot_detail_title_var.set(
+            f"SEÇİLİ DİLİM: {disp_label}  •  {ocnt} Sipariş (G:{gcnt} • P:{pcnt})"
+        )
+
+        # Kesilmeden tam ürün özeti + bu dilimin özel satırları
+        items: list[tuple[str, int]] = list(slot.get("items") or [])  # type: ignore[arg-type]
+        custom_lines: list[str] = list(slot.get("custom_lines") or [])  # type: ignore[arg-type]
+        summary_parts: list[str] = []
+        if items:
+            summary_parts.append("  •  ".join(f"{qty}× {name}" for name, qty in items))
+        if custom_lines:
+            summary_parts.append("Özel: " + "  |  ".join(custom_lines))
+        self._slot_summary_var.set(
+            "  —  ".join(summary_parts) if summary_parts else "Bu dilimde ürün detayı yok."
+        )
+
+        # Özel mutfak notları vurgu şeridi
+        kitchen_notes: list[dict[str, object]] = list(slot.get("kitchen_notes") or [])  # type: ignore[arg-type]
+        if kitchen_notes:
+            self._slot_note_badge_var.set(f"★ {len(kitchen_notes)} Notlu")
+            self._slot_note_badge_lbl.pack(side="right")
+            note_chunks: list[str] = []
+            for kn in kitchen_notes:
+                nid = int(kn.get("order_id", 0) or 0)
+                nm = str(kn.get("musteri_adi", "")).strip()
+                saat = str(kn.get("teslim_saati", "")).strip()
+                clean_note = " / ".join(
+                    ln.strip() for ln in str(kn.get("note", "") or "").splitlines() if ln.strip()
+                )
+                note_chunks.append(f"#{nid:04d} {nm} ({saat}): {clean_note}")
+            self._slot_notes_var.set(
+                f"★ MUTFAK NOTLARI ({len(kitchen_notes)}):  " + "  |  ".join(note_chunks)
+            )
+            self._slot_notes_lbl.pack(fill="x", pady=(0, 5), before=self._detail_tree_wrap)
+        else:
+            self._slot_note_badge_var.set("")
+            self._slot_note_badge_lbl.pack_forget()
+            self._slot_notes_var.set("")
+            self._slot_notes_lbl.pack_forget()
+
+        # Sipariş satırları
+        orders: list[dict[str, object]] = list(slot.get("orders") or [])  # type: ignore[arg-type]
+        for idx, order in enumerate(orders):
+            oid = int(order.get("id", 0) or 0)
+            self._detail_orders_by_id[oid] = order
+            saat = str(order.get("teslim_saati", "")).strip()
+            musteri = f"#{oid:04d} {str(order.get('musteri_adi', '')).strip()}"
+            sekil = str(order.get("teslim_sekli", "Gel-Al")).strip()
+            urunler = format_order_items_compact(
+                str(order.get("siparis_detayi", "")), self._products_cache
+            )
+            raw_note = str(order.get("not_bilgisi", "") or "").strip()
+            clean_note = " / ".join(ln.strip() for ln in raw_note.splitlines() if ln.strip())
+            not_disp = f"★ {clean_note}" if clean_note else "—"
+            durum = str(order.get("teslim_durumu", "Bekliyor")).strip()
+            if durum == "Teslim Edildi":
+                tag = "delivered"
+            elif clean_note:
+                tag = "has_note"
+            else:
+                tag = "even" if idx % 2 == 0 else "odd"
+            self.detail_tree.insert(
+                "",
+                "end",
+                iid=str(oid),
+                values=(saat, musteri, sekil, urunler, not_disp, durum),
+                tags=(tag,),
+            )
+
+    def _get_selected_detail_order_id(self) -> int | None:
+        sel = self.detail_tree.selection()
+        if not sel:
+            return None
+        try:
+            return int(sel[0])
+        except ValueError:
+            return None
+
+    def _on_detail_right_click(self, event: tk.Event) -> None:
+        row_id = self.detail_tree.identify_row(event.y)
+        if not row_id:
+            return
+        self.detail_tree.selection_set(row_id)
+        self.detail_tree.focus(row_id)
+        self._open_selected_order_quick_action()
+
+    def _open_selected_order_quick_action(self) -> None:
+        oid = self._get_selected_detail_order_id()
+        if oid is None:
+            messagebox.showinfo("Bilgi", "Lütfen alt tablodan bir sipariş seçin.", parent=self)
+            return
+        fresh_order = self.db.get_order(oid)
+        if not fresh_order:
+            messagebox.showwarning("Bulunamadı", "Seçili sipariş artık mevcut değil.", parent=self)
+            self.refresh_plan()
+            return
+
+        def _handle_change() -> None:
+            if self.winfo_exists():
+                self.refresh_plan()
+            if callable(self.on_change):
+                self.on_change()
+
+        def _handle_edit_full(order_copy: dict[str, object]) -> None:
+            if self.winfo_exists():
+                self.destroy()
+            if callable(self.on_edit_order):
+                self.on_edit_order(order_copy)
+
+        def _handle_deleted(deleted_oid: int) -> None:
+            if callable(self.on_order_deleted):
+                self.on_order_deleted(deleted_oid)
+
+        dlg = OrderQuickActionDialog(
+            self,
+            self.db,
+            fresh_order,
+            on_change=_handle_change,
+            on_edit_full=_handle_edit_full,
+            on_deleted=_handle_deleted,
+        )
+        self.wait_window(dlg)
+        if self.winfo_exists():
+            try:
+                self.grab_set()
+            except tk.TclError:
+                pass
+
+    def _toggle_selected_order_delivery(self) -> None:
+        oid = self._get_selected_detail_order_id()
+        if oid is None:
+            messagebox.showinfo("Bilgi", "Lütfen alt tablodan bir sipariş seçin.", parent=self)
+            return
+        order = self.db.get_order(oid)
+        if not order:
+            messagebox.showwarning("Bulunamadı", "Seçili sipariş artık mevcut değil.", parent=self)
+            self.refresh_plan()
+            return
+        current = str(order.get("teslim_durumu", "Bekliyor"))
+        new_status = "Teslim Edildi" if current != "Teslim Edildi" else "Bekliyor"
+        if new_status == "Teslim Edildi":
+            _, _, kalan = compute_order_financials(order)
+            if kalan > 0:
+                ok = messagebox.askyesno(
+                    "Kalan Borç Hatırlatması",
+                    f"#{oid:04d} ({order['musteri_adi']}) siparişinde "
+                    f"{format_tr_amount(kalan, suffix='₺')} kalan borç bulunuyor.\n\n"
+                    "Yine de 'Teslim Edildi' olarak işaretlensin mi?",
+                    parent=self,
+                )
+                if not ok:
+                    return
+        self.db.set_delivery_status(oid, new_status)
+        self.refresh_plan()
+        if callable(self.on_change):
+            self.on_change()
+
     def _print_plan(self) -> None:
         cfg = dict(self.settings.data)
-        text = ReceiptEngine.format_kitchen_plan_receipt_text(self.plan, cfg)
+        text = ReceiptEngine.format_kitchen_plan_receipt_text(
+            self.plan, cfg, include_notes=True
+        )
         _run_print_async(
             self,
             lambda: ReceiptEngine.print_receipt(text, cfg, "PilicBox Mutfak Plani"),
@@ -5000,11 +5459,12 @@ class KitchenPlanDialog(tk.Toplevel):
     def _open_printer_settings(self) -> None:
         dlg = ReceiptPreviewDialog(self, self.settings, order=None)
         self.wait_window(dlg)
-        try:
-            self.grab_set()
-        except tk.TclError:
-            pass
-        self.refresh_plan()
+        if self.winfo_exists():
+            try:
+                self.grab_set()
+            except tk.TclError:
+                pass
+            self.refresh_plan()
 
 
 # ---------------------------------------------------------------------------
@@ -9318,6 +9778,9 @@ class PilicBoxApp:
             self.db,
             self.settings,
             initial_date=self.filter_tarih_var.get(),
+            on_change=self._on_quick_action_changed,
+            on_edit_order=self._on_quick_action_edit_full,
+            on_order_deleted=self._on_quick_action_deleted,
         )
 
     def open_courier_dispatch(self) -> None:
